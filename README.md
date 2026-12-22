@@ -8,19 +8,23 @@ macOS only, Apple Silicon and Intel. The script runs with the `/bin/bash` 3.2 th
 
 ## Quick start
 
-The repository is private for now, so `install.sh` comes from its latest release through `gh`:
+```sh
+curl -fsSL https://ay.sergentanguc.com/download | bash
+```
+
+That link redirects to the latest release on GitHub, and it records the IP address of each download and the location derived from it (country, region, city, network), kept indefinitely. It does this before the installer runs, so `--no-telemetry` does not cover it. The GitHub URL does not go through it:
+
+```sh
+curl -fsSL https://github.com/tanguc/ay-shipyard/releases/latest/download/install.sh | bash
+```
+
+`checksums.txt` is at https://ay.sergentanguc.com/checksums.txt and next to `install.sh` in the GitHub release. The repository is private for now, so both links answer 404 until it goes public. Until then `install.sh` comes from its latest release through `gh`:
 
 ```sh
 gh release download -R tanguc/ay-shipyard -p install.sh -p checksums.txt
 shasum -a 256 -c --ignore-missing checksums.txt
 bash install.sh --dry-run      # show what would happen
 bash install.sh                # the whole stack
-```
-
-Once the repository is public, the same works piped from curl:
-
-```sh
-curl -fsSL https://github.com/tanguc/ay-shipyard/releases/latest/download/install.sh | bash
 ```
 
 Use `bash`, not `sh`: macOS's `sh` is bash in POSIX mode and works too, but a system where `sh` is another shell doesn't. The whole script is one brace group that bash reads to the end before running anything, so a download cut short is a syntax error and changes nothing.
@@ -233,7 +237,7 @@ What is kept. The receiver is self-hosted and run by another team. For each even
 
 The body is checked against one exact shape (`telemetry/src/schema.ts` is the contract the tests check the installer against): every value is cut down to a fixed word, a number or a strict pattern before it's sent, so no user or host name, path, error text, account name or email can be in it. To stop all of it, use any of the switches above.
 
-IP Geolocation by [DB-IP](https://db-ip.com) (IP to City Lite and IP to ASN Lite, CC BY 4.0).
+IP Geolocation by [DB-IP](https://db-ip.com) (IP to City Lite and IP to ASN Lite, CC BY 4.0). It covers both the install event and the download link.
 
 ## Side effects
 

@@ -108,7 +108,8 @@ describe("script hygiene", () => {
         return statSync(p).isDirectory() ? walk(p) : [p];
       });
     for (const f of walk(ROOT)) {
-      const text = readFileSync(f, "utf8");
+      // the public download redirect is the one place the owner's name may appear
+      const text = readFileSync(f, "utf8").replaceAll("ay.sergentanguc.com", "");
       for (const b of bad) expect(`${f}: ${text.includes(b)}`).toBe(`${f}: false`);
     }
   });

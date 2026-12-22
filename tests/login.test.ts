@@ -350,6 +350,7 @@ describe("README", () => {
   });
 
   test("the quick start is install, sign in, new terminal, cc-claude-<name>", () => {
+    expect(quick).toContain("curl -fsSL https://ay.sergentanguc.com/download | bash");
     expect(quick).toContain("curl -fsSL https://github.com/tanguc/ay-shipyard/releases/latest/download/install.sh | bash");
     const at = (needle: string) => {
       const i = quick.indexOf(needle);
@@ -359,6 +360,15 @@ describe("README", () => {
     expect(at("Sign in to an account now? [Y/n]")).toBeLessThan(at("Open a new terminal"));
     expect(at("Open a new terminal")).toBeLessThan(at("cc-claude-<name>"));
     expect(quick).toContain("`ay login`");
+  });
+
+  test("the download link's IP logging is said next to the install command, before anything else", () => {
+    const i = quick.indexOf("ay.sergentanguc.com/download");
+    const after = quick.slice(i, i + 700);
+    expect(after).toContain("records the IP address");
+    expect(after).toContain("kept indefinitely");
+    expect(after).toContain("`--no-telemetry` does not cover it");
+    expect(readme).toContain("IP Geolocation by [DB-IP](https://db-ip.com)");
   });
 
   test("ay-bulkhead is not said to refuse a config without a scope", () => {
