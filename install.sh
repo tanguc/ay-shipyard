@@ -586,8 +586,14 @@ init_paths() {
 	APPS_DIR=${AY_SHIPYARD_APPLICATIONS_DIR:-/Applications}
 	USER_APPS_DIR="$HOME/Applications"
 
-	# the label prefix exists so a real launchd test can use a throwaway label
-	LABEL_PREFIX=${AY_SHIPYARD_LABEL_PREFIX:-local.}
+	# an install keeps the labels it was made with; the override exists so a real
+	# launchd test can use a throwaway label
+	local recorded_labels
+	recorded_labels=$(recorded_label_prefix)
+	LABEL_PREFIX=${AY_SHIPYARD_LABEL_PREFIX:-${recorded_labels:-com.tanguc.}}
+	if [ -n "$recorded_labels" ] && [ "$LABEL_PREFIX" != "$recorded_labels" ] && [ "$CMD" = install ]; then
+		refuse "ay-shipyard already installed LaunchAgents labeled ${recorded_labels}*; uninstall first to change AY_SHIPYARD_LABEL_PREFIX"
+	fi
 	GW_LABEL="${LABEL_PREFIX}ay-gateway"
 	LB_WRITER_LABEL="${LABEL_PREFIX}ay-logbook-writer"
 	LB_SENDER_LABEL="${LABEL_PREFIX}ay-logbook-sender"
@@ -596,6 +602,17 @@ init_paths() {
 	recorded_port=$(state_get port)
 	PORT=${OPT_PORT:-${recorded_port:-$(mf_get gateway.port)}}
 	[ -n "$PORT" ] || PORT=8317
+}
+
+# label prefix of the LaunchAgents a previous run recorded, from the state file or,
+# for installs older than that key, from the agent lines of manifest.tsv
+recorded_label_prefix() {
+	local p
+	p=$(state_get label_prefix)
+	if [ -z "$p" ] && [ -f "$INVENTORY" ]; then
+		p=$(awk -F'\t' '$7 == "agent" { l = $8; sub(/:.*/, "", l); if (sub(/ay-(gateway|logbook-writer|logbook-sender)$/, "", l)) { print l; exit } }' "$INVENTORY")
+	fi
+	printf '%s\n' "$p"
 }
 
 init_runtime() {
@@ -1789,6 +1806,7 @@ put_agent() {
 	fi
 	launchctl bootstrap "gui/$UID_NUM" "$plist" </dev/null || die "launchctl bootstrap failed for $label"
 	launchctl kickstart "gui/$UID_NUM/$label" </dev/null >/dev/null 2>&1 || true
+	state_set label_prefix "$LABEL_PREFIX"
 	CHANGES=$((CHANGES + 1))
 	say "started $label"
 	return 0
@@ -2411,11 +2429,12 @@ cmd_status() {
 	done
 	echo "prefix:     $(state_get prefix)"
 	echo "port:       $(state_get port)"
-	for c in "$GW_LABEL" "$LB_WRITER_LABEL" "$LB_SENDER_LABEL"; do
-		if inv_get "$AGENTS_DIR/$c.plist" >/dev/null; then
+	# the labels recorded at install time, whatever the current default is
+	if [ -f "$INVENTORY" ]; then
+		awk -F'\t' '$7 == "agent" { l = $8; sub(/:.*/, "", l); print l }' "$INVENTORY" | while IFS= read -r c; do
 			if agent_loaded "$c"; then echo "agent $c: loaded"; else echo "agent $c: not loaded"; fi
-		fi
-	done
+		done
+	fi
 	echo "files:      $(awk -F'\t' '$1 != "dir"' "$INVENTORY" 2>/dev/null | awk 'END { print NR }') recorded in $INVENTORY"
 	return 0
 }

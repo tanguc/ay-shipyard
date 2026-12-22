@@ -38,9 +38,9 @@ Then sign in to a provider with `~/.local/bin/ay-gateway -config ~/.config/ay-ga
 
 | Component | Name in `--components` | Source | Files |
 | --- | --- | --- | --- |
-| ay-gateway | `gateway` | GitHub release (`--source release`) or a checkout | `~/.local/bin/ay-gateway`, `~/.config/ay-gateway/config.yaml`, LaunchAgent `local.ay-gateway` |
+| ay-gateway | `gateway` | GitHub release (`--source release`) or a checkout | `~/.local/bin/ay-gateway`, `~/.config/ay-gateway/config.yaml`, LaunchAgent `com.tanguc.ay-gateway` |
 | ay-bulkhead | `bulkhead` | checkout (no release assets yet) | `~/.local/share/ay-gateway/plugins/darwin/<arch>/account-scope.dylib` |
-| ay-logbook | `logbook` | checkout | `archive.dylib` next to the other plugins, `~/.local/bin/archive-{write,send,usage}`, `~/.config/llm-archive/archive.yaml`, LaunchAgents `local.ay-logbook-writer` and `local.ay-logbook-sender` |
+| ay-logbook | `logbook` | checkout | `archive.dylib` next to the other plugins, `~/.local/bin/archive-{write,send,usage}`, `~/.config/llm-archive/archive.yaml`, LaunchAgents `com.tanguc.ay-logbook-writer` and `com.tanguc.ay-logbook-sender` |
 | ay CLI | `ay` | checkout | `~/.local/bin/ay`, `~/.config/ay/config.yaml` |
 | AyBar | `aybar` | checkout, needs Xcode and Tuist | `/Applications/AyBar.app`, or `~/Applications/AyBar.app` when `/Applications` isn't writable |
 
@@ -111,7 +111,7 @@ This is the part to read before running it on a machine that already has a gatew
 
 **sudo.** A per-user install never calls sudo. The installer refuses to run as root (files in your home would end up owned by root) unless `--allow-root`. When a target outside your home isn't writable, like `/Applications` for a standard user or `--prefix /usr/local`, it falls back or stops: AyBar goes to `~/Applications`, a prefix stops with an explanation before anything changes. Only with `--use-sudo` does it run `sudo -v` once and then one `sudo` command per step, printing why. Nothing under HOME is ever done with sudo; a directory in your home you can't write is reported as a permission problem. Files installed with sudo are marked in the state manifest, and uninstall needs `--use-sudo` to remove them.
 
-**Existing installs.** Before changing anything it checks every target. A binary, config, plist or app at one of its paths that isn't in its state manifest stops the install, as does a loaded `local.ay-gateway` job, a Homebrew service running a gateway, or anything else listening on the port (`lsof -nP -iTCP:<port> -sTCP:LISTEN`; the message names the process). With `--adopt` it backs the files up under `~/.local/share/ay-shipyard/backups/adopted/`, boots out a foreign job before replacing its plist, and uninstall later puts the originals back and loads the job again if it was loaded. A foreign config is never rewritten, even when adopted: it is kept as is and used, and its client key is not printed. `--adopt` still refuses a LaunchAgent that runs the gateway with a config at another path, and a job loaded from a plist somewhere else, because taking those over would change which config runs.
+**Existing installs.** Before changing anything it checks every target. A binary, config, plist or app at one of its paths that isn't in its state manifest stops the install, as does a loaded `com.tanguc.ay-gateway` job, a Homebrew service running a gateway, or anything else listening on the port (`lsof -nP -iTCP:<port> -sTCP:LISTEN`; the message names the process). With `--adopt` it backs the files up under `~/.local/share/ay-shipyard/backups/adopted/`, boots out a foreign job before replacing its plist, and uninstall later puts the originals back and loads the job again if it was loaded. A foreign config is never rewritten, even when adopted: it is kept as is and used, and its client key is not printed. `--adopt` still refuses a LaunchAgent that runs the gateway with a config at another path, and a job loaded from a plist somewhere else, because taking those over would change which config runs.
 
 **Config files.** A config ay-shipyard wrote and you didn't touch is updated in place when a later run has something new for it. A config you edited is kept; the new version goes next to it as `config.yaml.new`, and the run says so. A run with nothing new leaves an edited config alone and writes no `.new` file. The gateway may rewrite its config when it starts (an older gateway fills in a missing `server-id` and drops comments). The installer writes a `server-id` up front, and if the file still changes during the restart it records the gateway's version instead of treating it as your edit. Configs are mode 0600.
 
@@ -183,5 +183,5 @@ Environment variables used by the tests, also usable by hand:
 | Variable | Default | Use |
 | --- | --- | --- |
 | `AY_SHIPYARD_APPLICATIONS_DIR` | `/Applications` | where AyBar goes when writable |
-| `AY_SHIPYARD_LABEL_PREFIX` | `local.` | LaunchAgent label prefix, for a throwaway label in a real launchd check |
+| `AY_SHIPYARD_LABEL_PREFIX` | `com.tanguc.` | LaunchAgent label prefix of a fresh install (an install keeps the labels it was made with), for a throwaway label in a real launchd check |
 | `AY_SHIPYARD_HEALTH_TIMEOUT` | `20` | seconds to wait for `/v1/models` |

@@ -39,12 +39,12 @@ describe("fresh install", () => {
     expect(fileMode(sb.h(".local/bin/ay-gateway"))).toBe("755");
     expect(fileMode(sb.h(".config/ay-gateway/config.yaml"))).toBe("600");
     expect(fileMode(sb.h(".ay-gateway"))).toBe("700");
-    expect(sb.exists("Library/LaunchAgents/local.ay-gateway.plist")).toBe(true);
+    expect(sb.exists("Library/LaunchAgents/com.tanguc.ay-gateway.plist")).toBe(true);
     const key = sb.clientKey();
     expect(key).toMatch(/^[0-9a-f]{48}$/);
     expect(await sb.models(key)).toBe(200);
     expect(await sb.models(null)).toBe(401);
-    expect(sb.loadedJobs()).toEqual(["local.ay-gateway"]);
+    expect(sb.loadedJobs()).toEqual(["com.tanguc.ay-gateway"]);
   });
 
   test("config binds to localhost on the chosen port and keeps server id and plugin dir", () => {
@@ -62,12 +62,12 @@ describe("fresh install", () => {
   test("plist runs the installed binary with the config and logs to ~/Library/Logs/ay-gateway", () => {
     const sb = box();
     expect(sb.run(gwArgs(sb)).code).toBe(0);
-    const plist = sb.read("Library/LaunchAgents/local.ay-gateway.plist");
-    expect(plist).toContain("<string>local.ay-gateway</string>");
+    const plist = sb.read("Library/LaunchAgents/com.tanguc.ay-gateway.plist");
+    expect(plist).toContain("<string>com.tanguc.ay-gateway</string>");
     expect(plist).toContain(`<string>${sb.h(".local/bin/ay-gateway")}</string>`);
     expect(plist).toContain(`<string>${sb.h(".config/ay-gateway/config.yaml")}</string>`);
     expect(plist).toContain(`${sb.h("Library/Logs/ay-gateway")}/gateway.err.log`);
-    const lint = Bun.spawnSync(["/usr/bin/plutil", "-lint", sb.h("Library/LaunchAgents/local.ay-gateway.plist")]);
+    const lint = Bun.spawnSync(["/usr/bin/plutil", "-lint", sb.h("Library/LaunchAgents/com.tanguc.ay-gateway.plist")]);
     expect(lint.exitCode).toBe(0);
   });
 
@@ -106,7 +106,7 @@ describe("fresh install", () => {
     const inv = sb.read(".local/share/ay-shipyard/manifest.tsv").trim().split("\n");
     const files = inv.map((l) => l.split("\t")).filter((f) => f[0] === "file");
     const byPath = Object.fromEntries(files.map((f) => [f[1], f[2]]));
-    for (const rel of [".local/bin/ay-gateway", ".config/ay-gateway/config.yaml", "Library/LaunchAgents/local.ay-gateway.plist"]) {
+    for (const rel of [".local/bin/ay-gateway", ".config/ay-gateway/config.yaml", "Library/LaunchAgents/com.tanguc.ay-gateway.plist"]) {
       expect(byPath[sb.h(rel)]).toBe(sha256(sb.h(rel)));
     }
     expect(fileMode(sb.h(".local/share/ay-shipyard/manifest.tsv"))).toBe("600");
@@ -188,11 +188,11 @@ describe("idempotency", () => {
   test("a job that is not loaded any more is loaded again", () => {
     const sb = box();
     expect(sb.run(gwArgs(sb)).code).toBe(0);
-    sb.stub("launchctl", ["bootout", "gui/501/local.ay-gateway"]);
+    sb.stub("launchctl", ["bootout", "gui/501/com.tanguc.ay-gateway"]);
     expect(sb.loadedJobs()).toEqual([]);
     const r = sb.run(gwArgs(sb));
     expect(r.code).toBe(0);
-    expect(sb.loadedJobs()).toEqual(["local.ay-gateway"]);
+    expect(sb.loadedJobs()).toEqual(["com.tanguc.ay-gateway"]);
   });
 });
 

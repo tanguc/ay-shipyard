@@ -58,7 +58,7 @@ describe("uninstall", () => {
     sb.clearCalls();
     expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
     expect(alive(pids[0])).toBe(false);
-    expect(sb.callsOf("launchctl").some((l) => l.includes("bootout gui/") && l.includes("local.ay-gateway"))).toBe(true);
+    expect(sb.callsOf("launchctl").some((l) => l.includes("bootout gui/") && l.includes("com.tanguc.ay-gateway"))).toBe(true);
     expect(sb.loadedJobs()).toEqual([]);
   });
 
@@ -116,7 +116,7 @@ describe("uninstall", () => {
     expect(u.out).toContain("changed since it was installed; kept");
     expect(sb.exists(".local/bin/ay-gateway")).toBe(true);
     expect(sb.exists(".local/share/ay-shipyard/manifest.tsv")).toBe(true);
-    expect(sb.exists("Library/LaunchAgents/local.ay-gateway.plist")).toBe(false);
+    expect(sb.exists("Library/LaunchAgents/com.tanguc.ay-gateway.plist")).toBe(false);
     const f = sb.run(["uninstall", "--yes", "--force"]);
     expect(f.code).toBe(0);
     expect(onlyAdded(diffSnapshots(before, sb.snapshot()), KEPT_CONFIG)).toEqual([]);
@@ -127,12 +127,12 @@ describe("uninstall", () => {
     const before = sb.snapshot();
     const r = sb.run(args(sb), { STUB_LAUNCHCTL_FAIL: "bootstrap" });
     expect(r.code).toBe(1);
-    expect(r.err).toContain("stopped during step: start local.ay-gateway");
+    expect(r.err).toContain("stopped during step: start com.tanguc.ay-gateway");
     expect(r.err).toContain("uninstall");
     expect(sb.exists(".local/bin/ay-gateway")).toBe(true);
     const inv = sb.read(".local/share/ay-shipyard/manifest.tsv");
     expect(inv).toContain(sb.h(".local/bin/ay-gateway"));
-    expect(inv).toContain(sb.h("Library/LaunchAgents/local.ay-gateway.plist"));
+    expect(inv).toContain(sb.h("Library/LaunchAgents/com.tanguc.ay-gateway.plist"));
     expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
     expect(onlyAdded(diffSnapshots(before, sb.snapshot()), KEPT_CONFIG)).toEqual([]);
   });
@@ -156,7 +156,7 @@ describe("uninstall", () => {
     expect(u.out).toContain(`[dry-run] remove ${sb.h(".local/bin/ay-gateway")}`);
     expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
     expect(sb.callsOf("launchctl").filter((l) => l.includes("bootout"))).toEqual([]);
-    expect(sb.loadedJobs()).toEqual(["local.ay-gateway"]);
+    expect(sb.loadedJobs()).toEqual(["com.tanguc.ay-gateway"]);
   });
 
   test("--components is rejected for uninstall", () => {

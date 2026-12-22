@@ -37,7 +37,7 @@ function foreignPlist(sb: Sandbox, path: string, config: string, program = "/usr
     `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>Label</key><string>local.ay-gateway</string>
+<key>Label</key><string>com.tanguc.ay-gateway</string>
 <key>ProgramArguments</key><array><string>${program}</string><string>-config</string><string>${config}</string></array>
 </dict></plist>
 `,
@@ -79,13 +79,13 @@ describe("foreign installs", () => {
 
   test("a foreign loaded LaunchAgent is refused, then adopted with bootout before replace and restored on uninstall", () => {
     const sb = box();
-    const plist = sb.h("Library/LaunchAgents/local.ay-gateway.plist");
+    const plist = sb.h("Library/LaunchAgents/com.tanguc.ay-gateway.plist");
     foreignPlist(sb, plist, sb.h(".config/ay-gateway/config.yaml"));
     sb.stub("launchctl", ["bootstrap", "gui/501", plist], { STUB_LAUNCHCTL_SPAWN: "0" });
     const foreignSha = sha256(plist).slice(0, 12);
     const r = sb.run(args(sb));
     expect(r.code).toBe(3);
-    expect(r.err).toContain("local.ay-gateway.plist exists and was not installed by ay-shipyard");
+    expect(r.err).toContain("com.tanguc.ay-gateway.plist exists and was not installed by ay-shipyard");
 
     sb.clearCalls();
     const a = sb.run(args(sb, "--adopt"));
@@ -101,12 +101,12 @@ describe("foreign installs", () => {
     expect(u.code).toBe(0);
     expect(readFileSync(plist, "utf8")).toContain("/usr/bin/true");
     // the job was loaded before ay-shipyard took it over, so it is loaded again
-    expect(sb.loadedJobs()).toEqual(["local.ay-gateway"]);
+    expect(sb.loadedJobs()).toEqual(["com.tanguc.ay-gateway"]);
   });
 
   test("--adopt refuses a LaunchAgent that runs the gateway with another config", () => {
     const sb = box();
-    const plist = sb.h("Library/LaunchAgents/local.ay-gateway.plist");
+    const plist = sb.h("Library/LaunchAgents/com.tanguc.ay-gateway.plist");
     foreignPlist(sb, plist, "/somewhere/else/config.yaml");
     const before = sb.snapshot();
     const r = sb.run(args(sb, "--adopt"));
@@ -117,7 +117,7 @@ describe("foreign installs", () => {
 
   test("a job loaded from another plist path is refused even with --adopt", () => {
     const sb = box();
-    const other = join(sb.root, "elsewhere", "local.ay-gateway.plist");
+    const other = join(sb.root, "elsewhere", "com.tanguc.ay-gateway.plist");
     foreignPlist(sb, other, sb.h(".config/ay-gateway/config.yaml"));
     sb.stub("launchctl", ["bootstrap", "gui/501", other], { STUB_LAUNCHCTL_SPAWN: "0" });
     const r = sb.run(args(sb, "--adopt"));

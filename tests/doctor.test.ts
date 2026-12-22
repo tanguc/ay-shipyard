@@ -39,7 +39,7 @@ describe("doctor", () => {
     const r = sb.run(["doctor"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("ok    gateway 0.2.0");
-    expect(r.out).toContain("ok    agent local.ay-gateway loaded");
+    expect(r.out).toContain("ok    agent com.tanguc.ay-gateway loaded");
     expect(r.out).toContain(`ok    gateway answers /v1/models on port ${sb.port}`);
     expect(r.out).toContain("ok    signed:");
     expect(r.out).toContain("is not on PATH");
@@ -83,10 +83,10 @@ describe("doctor", () => {
   test("notices a stopped agent and a port nobody answers on", () => {
     const sb = box();
     install(sb);
-    sb.stub("launchctl", ["bootout", "gui/501/local.ay-gateway"]);
+    sb.stub("launchctl", ["bootout", "gui/501/com.tanguc.ay-gateway"]);
     const r = sb.run(["doctor"]);
     expect(r.code).toBe(1);
-    expect(r.out).toContain("FAIL  agent local.ay-gateway not loaded");
+    expect(r.out).toContain("FAIL  agent com.tanguc.ay-gateway not loaded");
     expect(r.out).toContain(`FAIL  nothing answers on port ${sb.port}`);
   });
 
@@ -114,7 +114,7 @@ describe("status", () => {
     expect(r.out).toContain("components: gateway,bulkhead,ay");
     expect(r.out).toContain("gateway   0.2.0");
     expect(r.out).toContain(`port:       ${sb.port}`);
-    expect(r.out).toContain("agent local.ay-gateway: loaded");
+    expect(r.out).toContain("agent com.tanguc.ay-gateway: loaded");
   });
 
   test("without an install", () => {

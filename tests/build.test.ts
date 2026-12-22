@@ -249,7 +249,7 @@ describe("ay-logbook", () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain("--logbook-receiver");
     expect(sb.exists(".config/llm-archive/archive.yaml")).toBe(false);
-    expect(sb.loadedJobs()).toEqual(["local.ay-gateway"]);
+    expect(sb.loadedJobs()).toEqual(["com.tanguc.ay-gateway"]);
     expect(sb.read(".config/ay-gateway/config.yaml")).toContain("archive:\n      enabled: false");
   });
 
@@ -265,10 +265,10 @@ describe("ay-logbook", () => {
     expect(cfg).toContain("path: /System/Volumes/Data/private");
     expect(cfg).toContain("command: /usr/local/bin/llm-archive-receive");
     for (const d of ["", "/queue", "/spill", "/usage"]) expect(fileMode(sb.h(`.local/share/llm-archive${d}`))).toBe("700");
-    expect(sb.loadedJobs().sort()).toEqual(["local.ay-gateway", "local.ay-logbook-sender", "local.ay-logbook-writer"]);
+    expect(sb.loadedJobs().sort()).toEqual(["com.tanguc.ay-gateway", "com.tanguc.ay-logbook-sender", "com.tanguc.ay-logbook-writer"]);
     const gw = sb.read(".config/ay-gateway/config.yaml");
     expect(gw).toContain(`archive:\n      enabled: true\n      settings_file: "${sb.h(".config/llm-archive/archive.yaml")}"`);
-    const writer = sb.read("Library/LaunchAgents/local.ay-logbook-writer.plist");
+    const writer = sb.read("Library/LaunchAgents/com.tanguc.ay-logbook-writer.plist");
     expect(writer).toContain(sb.h(".local/bin/archive-write"));
     expect(writer).toContain("--usage-ledger");
   });
