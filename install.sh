@@ -2473,18 +2473,77 @@ NEW_FILES=""
 GW_CHANGED=0
 GW_WAS_INSTALLED=0
 
+# the ay config without what ay login writes: the accounts block and the claude-*
+# entries under profiles, with the comments that head them. ay rewrites the whole
+# file and loses the blank lines and the indentation of comments, so those are
+# dropped here too; any other comment still counts
+ay_config_core() {
+	awk '
+		function flush() { if (held != "") print held; held = "" }
+		/^[ \t]*$/ { next }
+		{ sub(/[ \t]+$/, "") }
+		/^[ \t]*#/ {
+			c = $0; sub(/^[ \t]+/, "", c)
+			held = held (held == "" ? "" : "\n") c
+			next
+		}
+		/^[^ \t-]/ {
+			top = $0; sub(/[ \t]*:.*$/, "", top); gsub(/["'"'"']/, "", top)
+			pind = -1; pskip = 0
+			if (top == "accounts") { skip = 1; held = ""; next }
+			skip = 0; flush(); print; next
+		}
+		skip { held = ""; next }
+		top == "profiles" {
+			match($0, /^[ \t]*/); ind = RLENGTH
+			if (pind < 0) pind = ind
+			if (ind == pind) {
+				k = substr($0, ind + 1); sub(/[ \t]*:.*$/, "", k); gsub(/["'"'"']/, "", k)
+				pskip = (k ~ /^claude-/)
+			}
+			if (pskip) { held = ""; next }
+			flush(); print; next
+		}
+		{ flush(); print }
+		END { if (!skip && !pskip) flush() }' "$1"
+}
+
+ay_config_core_sha() {
+	ay_config_core "$1" | shasum -a 256 | awk '{ print $1 }'
+}
+
+# field 8 of a config entry: the hash of what we rendered and, for the ay config,
+# the hash of its core (ay_config_core), which tells later runs what ay login changed
+config_extra() {
+	if [ "$2" = "$AY_CONFIG" ]; then
+		printf 'rendered=%s core=%s' "$(sha256_of "$1")" "$(ay_config_core_sha "$1")"
+	else
+		printf 'rendered=%s' "$(sha256_of "$1")"
+	fi
+}
+
+# true when PATH is the ay config and its entry (field 8) says ay login is the only
+# thing that changed it since we wrote it
+ay_login_edit_only() {
+	local core
+	[ "$1" = "$AY_CONFIG" ] || return 1
+	core=$(printf '%s' "$2" | sed -n 's/.*core=\([0-9a-f]*\).*/\1/p')
+	[ -n "$core" ] && [ "$(ay_config_core_sha "$1")" = "$core" ]
+}
+
 # put_config RENDERED DST COMP: never overwrites a file the user changed
 put_config() {
-	local rendered=$1 dst=$2 comp=$3 entry rec cur new origin last
+	local rendered=$1 dst=$2 comp=$3 entry rec cur new origin last extra lastcore curcore
 	new=$(sha256_of "$rendered")
+	extra=$(config_extra "$rendered" "$dst")
 	if [ ! -e "$dst" ]; then
-		put_file "$rendered" "$dst" 600 "$comp" config "rendered=$new" || true
+		put_file "$rendered" "$dst" 600 "$comp" config "$extra" || true
 		return 0
 	fi
 	cur=$(sha256_of "$dst")
 	if [ "$cur" = "$new" ]; then
 		if [ "$DRY_RUN" != 1 ] && ! inv_get "$dst" >/dev/null; then
-			inv_put file "$dst" "$cur" created - "$comp" config "rendered=$new"
+			inv_put file "$dst" "$cur" created - "$comp" config "$extra"
 		fi
 		return 1
 	fi
@@ -2492,13 +2551,29 @@ put_config() {
 		rec=$(printf '%s' "$entry" | cut -f3)
 		origin=$(printf '%s' "$entry" | cut -f4)
 		last=$(printf '%s' "$entry" | cut -f8 | sed -n 's/.*rendered=\([0-9a-f]*\).*/\1/p')
+		lastcore=$(printf '%s' "$entry" | cut -f8 | sed -n 's/.*core=\([0-9a-f]*\).*/\1/p')
 		[ -n "$last" ] || last=$rec
+		if [ "$dst" = "$AY_CONFIG" ] && [ "$origin" = created ] && [ "$rec" != "$cur" ]; then
+			# ay login rewrites the ay config; when it only added accounts and
+			# claude-* profiles, the file is still ours: keep it, record it, no .new
+			[ -n "$lastcore" ] || [ "$last" != "$new" ] || lastcore=$(ay_config_core_sha "$rendered")
+			curcore=$(ay_config_core_sha "$dst")
+			if [ -n "$lastcore" ] && [ "$curcore" = "$lastcore" ]; then
+				if [ "$DRY_RUN" = 1 ]; then
+					[ "$last" = "$new" ] || dry "keep $dst, which ay login changed (this release's defaults for it are not merged)"
+					return 1
+				fi
+				inv_put file "$dst" "$cur" "$origin" "$(printf '%s' "$entry" | cut -f5)" "$comp" config "rendered=$new core=$curcore"
+				[ "$last" = "$new" ] || say "kept $dst: ay login changed it, so this release's defaults for it are not merged"
+				return 1
+			fi
+		fi
 		if [ "$last" = "$new" ]; then
 			# nothing new from us; whatever differs is the user's or the gateway's
 			return 1
 		fi
 		if [ "$rec" = "$cur" ] && [ "$origin" = created ]; then
-			put_file "$rendered" "$dst" 600 "$comp" config "rendered=$new" || true
+			put_file "$rendered" "$dst" 600 "$comp" config "$extra" || true
 			return 0
 		fi
 	elif [ "$ADOPT" = 1 ] && ! our_header "$dst"; then
@@ -3671,7 +3746,7 @@ cmd_doctor() {
 		# the install ID is the user's to change or delete
 		[ "$class" = telemetry ] && continue
 		cur=$(any_sha "$path")
-		if [ "$cur" != "$sha" ]; then
+		if [ "$cur" != "$sha" ] && ! ay_login_edit_only "$path" "$extra"; then
 			case "$class" in
 			config | secret) doc_warn "changed since install: $path" ;;
 			*) doc_fail "changed since install: $path" ;;
