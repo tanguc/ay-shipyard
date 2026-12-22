@@ -14,10 +14,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { setDefaultTimeout } from "bun:test";
-
-// installs spawn a gateway and wait for its health check
-setDefaultTimeout(120_000);
 
 export const ROOT = resolve(import.meta.dir, "..");
 export const INSTALL = join(ROOT, "install.sh");

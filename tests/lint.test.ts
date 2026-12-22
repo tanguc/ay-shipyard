@@ -1,0 +1,90 @@
+import { describe, expect, test, setDefaultTimeout } from "bun:test";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { INSTALL, ROOT } from "./helpers";
+
+setDefaultTimeout(60_000);
+
+const script = readFileSync(INSTALL, "utf8");
+
+describe("script hygiene", () => {
+  test("/bin/bash is bash 3.2, the shell every test runs the installer with", () => {
+    const v = Bun.spawnSync(["/bin/bash", "-c", "echo $BASH_VERSION"]).stdout.toString();
+    expect(v.startsWith("3.2")).toBe(true);
+  });
+
+  test("bash -n passes under /bin/bash", () => {
+    const r = Bun.spawnSync(["/bin/bash", "-n", INSTALL]);
+    expect(r.stderr.toString()).toBe("");
+    expect(r.exitCode).toBe(0);
+  });
+
+  test("shellcheck passes", () => {
+    const sc = Bun.which("shellcheck") ?? ["/opt/homebrew/bin/shellcheck", "/usr/local/bin/shellcheck"].find((p) => {
+      try {
+        return statSync(p).isFile();
+      } catch {
+        return false;
+      }
+    });
+    if (!sc) {
+      console.warn("shellcheck not installed, skipped");
+      return;
+    }
+    const r = Bun.spawnSync([sc, "-s", "bash", INSTALL]);
+    expect(r.stdout.toString()).toBe("");
+    expect(r.exitCode).toBe(0);
+  });
+
+  test("uses nothing newer than bash 3.2", () => {
+    const code = script
+      .split("\n")
+      .filter((l) => !l.trim().startsWith("#"))
+      .join("\n");
+    for (const re of [/\bdeclare -[aA]*A/, /\bmapfile\b/, /\breadarray\b/, /\$\{[A-Za-z_]+(,,|\^\^)/, /\|&/, /;;&/, /\bcoproc\b/, /\b(local|declare) -n\b/, /\bprintf -v\b.*\[/]) {
+      expect(code).not.toMatch(re);
+    }
+  });
+
+  test("the whole script is one brace group with main called inside it", () => {
+    const lines = script.trimEnd().split("\n");
+    expect(lines[lines.length - 1]).toBe("}");
+    expect(lines.slice(0, 10)).toContain("{");
+    expect(lines).toContain('main "$@"');
+  });
+
+  test("the embedded manifest is the same as manifest.txt", () => {
+    const m = script.match(/<<'AY_SHIPYARD_MANIFEST'\n([\s\S]*?)\nAY_SHIPYARD_MANIFEST\n/);
+    expect(m).not.toBeNull();
+    expect(m![1] + "\n").toBe(readFileSync(join(ROOT, "manifest.txt"), "utf8"));
+  });
+
+  test("the manifest pins a SHA-256 for both macOS archives", () => {
+    const mf = readFileSync(join(ROOT, "manifest.txt"), "utf8");
+    expect(mf).toMatch(/^gateway\.sha256\.aarch64=[0-9a-f]{64}$/m);
+    expect(mf).toMatch(/^gateway\.sha256\.amd64=[0-9a-f]{64}$/m);
+  });
+
+  test("the script runs sudo only inside sudo_step", () => {
+    const asCommand = (l: string) => /^\s*sudo\s/.test(l) || /(&&|\|\||;|\()\s*sudo\s/.test(l);
+    const body = script.match(/\nsudo_step\(\) \{\n([\s\S]*?)\n\}\n/)![1];
+    const inBody = body.split("\n").filter(asCommand);
+    const all = script.split("\n").filter(asCommand);
+    expect(inBody.map((l) => l.trim())).toEqual(['sudo -v || die "sudo was refused"', 'sudo "$@"']);
+    expect(all.length).toBe(inBody.length);
+  });
+
+  test("tracked files carry no personal paths or addresses", () => {
+    const bad = [["/Us", "ers/"].join(""), ["@gm", "ail"].join(""), ["bao", "://"].join(""), ["sergen", "tanguc"].join("")];
+    const walk = (d: string): string[] =>
+      readdirSync(d).flatMap((e) => {
+        if ([".git", ".cache", "node_modules"].includes(e)) return [];
+        const p = join(d, e);
+        return statSync(p).isDirectory() ? walk(p) : [p];
+      });
+    for (const f of walk(ROOT)) {
+      const text = readFileSync(f, "utf8");
+      for (const b of bad) expect(`${f}: ${text.includes(b)}`).toBe(`${f}: false`);
+    }
+  });
+});

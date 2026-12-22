@@ -15,7 +15,7 @@ import (
 
 var (
 	Version = "dev"
-	Mode    = "ok" // ok, fail (exits at once), 500 (answers with errors)
+	Mode    = "ok" // ok, fail (exits at once), 500 (answers with errors), rewrite (drops comments from its config at start)
 )
 
 func main() {
@@ -36,6 +36,9 @@ func main() {
 	if Mode == "fail" {
 		fmt.Fprintln(os.Stderr, "fake gateway: refusing to start")
 		os.Exit(1)
+	}
+	if Mode == "rewrite" {
+		rewrite(config)
 	}
 	port, key, err := readConfig(config)
 	if err != nil {
@@ -65,6 +68,21 @@ func main() {
 		fmt.Fprintln(os.Stderr, "fake gateway:", err)
 		os.Exit(1)
 	}
+}
+
+// like a gateway that normalizes its config on first start
+func rewrite(path string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var keep []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(l), "#") {
+			keep = append(keep, l)
+		}
+	}
+	_ = os.WriteFile(path, []byte(strings.Join(keep, "\n")), 0o600)
 }
 
 func readConfig(path string) (string, string, error) {

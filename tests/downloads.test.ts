@@ -1,7 +1,10 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { readdirSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { diffSnapshots, Releases, Sandbox, sh, writeManifest } from "./helpers";
+
+// installs spawn a gateway and wait for its health check
+setDefaultTimeout(120_000);
 
 let rel: Releases;
 let shas: Record<string, string>;

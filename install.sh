@@ -614,6 +614,7 @@ init_runtime() {
 
 detect_platform() {
 	local m translated
+	[ -n "$ARCH" ] && return 0
 	m=$(uname -m)
 	MACOS=$(sw_vers -productVersion 2>/dev/null || echo 0)
 	case "$m" in
@@ -631,7 +632,11 @@ detect_platform() {
 		;;
 	*) refuse "unsupported CPU: $m" ;;
 	esac
+	# the gateway looks in <dir>/darwin/<goarch>/ first and prefers that copy on a tie
+	PLUGIN_ARCH_DIR="$PLUGINS_DIR/darwin/$GOARCH"
 }
+
+PLUGIN_ARCH_DIR=""
 
 open_log() {
 	[ "$DRY_RUN" = 1 ] && return 0
@@ -888,7 +893,7 @@ check_target() {
 		add_conflict "$(existing_ancestor "$(dirname "$p")") is not writable by you ($what); pass --use-sudo to allow sudo for that step, or use a --prefix in your home"
 	fi
 	if under_home "$p" && ! parent_writable "$p"; then
-		add_conflict "$(existing_ancestor "$(dirname "$p")") is in your home but not writable; fix its permissions (sudo is never used inside HOME)"
+		add_conflict "$(existing_ancestor "$(dirname "$p")") is in your home but not writable; fix its permissions (ay-shipyard never uses sudo inside HOME)"
 	fi
 }
 
@@ -949,7 +954,7 @@ check_plugin_dir() {
 	local id=$1 f
 	for f in "$PLUGINS_DIR/$id"*.dylib "$PLUGINS_DIR"/darwin/*/"$id"*.dylib; do
 		[ -e "$f" ] || continue
-		[ "$f" = "$PLUGINS_DIR/$id.dylib" ] && continue
+		[ "$f" = "$PLUGIN_ARCH_DIR/$id.dylib" ] && continue
 		if ! inv_get "$f" >/dev/null; then
 			add_conflict "$f is another copy of plugin $id; the gateway would pick between them and delete the other. Remove it first"
 		fi
@@ -1173,7 +1178,7 @@ plan_bulkhead() {
 	if plan_go_component bulkhead scope.go; then
 		check_plugin_pin bulkhead "$(src_for bulkhead)"
 	fi
-	check_target "$PLUGINS_DIR/account-scope.dylib" "account-scope plugin"
+	check_target "$PLUGIN_ARCH_DIR/account-scope.dylib" "account-scope plugin"
 	check_plugin_dir account-scope
 }
 
@@ -1182,7 +1187,7 @@ plan_logbook() {
 	if plan_go_component logbook cmd/archive-plugin; then
 		check_plugin_pin logbook "$(src_for logbook)"
 	fi
-	check_target "$PLUGINS_DIR/archive.dylib" "archive plugin"
+	check_target "$PLUGIN_ARCH_DIR/archive.dylib" "archive plugin"
 	check_plugin_dir archive
 	for b in archive-write archive-send archive-usage; do
 		check_target "$BIN_DIR/$b" "$b binary"
@@ -1361,7 +1366,8 @@ go_build() {
 	fi
 	say "building $comp from $src"
 	log_line "go build $* (in $src)"
-	(cd "$src" && CGO_ENABLED=1 GOOS=darwin GOARCH="$GOARCH" go build -trimpath -o "$out" "$@") >>"$LOG_BUF.build" 2>&1 || {
+	# GOTOOLCHAIN=local: never let go fetch a toolchain behind the user's back
+	(cd "$src" && CGO_ENABLED=1 GOOS=darwin GOARCH="$GOARCH" GOTOOLCHAIN=local go build -trimpath -o "$out" "$@") >>"$LOG_BUF.build" 2>&1 || {
 		tail -n 20 "$LOG_BUF.build" >&2
 		die "building $comp failed"
 	}
@@ -1667,29 +1673,31 @@ GW_WAS_INSTALLED=0
 
 # put_config RENDERED DST COMP: never overwrites a file the user changed
 put_config() {
-	local rendered=$1 dst=$2 comp=$3 entry rec cur new origin
+	local rendered=$1 dst=$2 comp=$3 entry rec cur new origin last
 	new=$(sha256_of "$rendered")
 	if [ ! -e "$dst" ]; then
-		put_file "$rendered" "$dst" 600 "$comp" config || true
+		put_file "$rendered" "$dst" 600 "$comp" config "rendered=$new" || true
 		return 0
 	fi
 	cur=$(sha256_of "$dst")
 	if [ "$cur" = "$new" ]; then
 		if [ "$DRY_RUN" != 1 ] && ! inv_get "$dst" >/dev/null; then
-			inv_put file "$dst" "$cur" created - "$comp" config -
+			inv_put file "$dst" "$cur" created - "$comp" config "rendered=$new"
 		fi
 		return 1
 	fi
 	if entry=$(inv_get "$dst"); then
 		rec=$(printf '%s' "$entry" | cut -f3)
 		origin=$(printf '%s' "$entry" | cut -f4)
-		if [ "$rec" = "$cur" ] && [ "$origin" = created ]; then
-			put_file "$rendered" "$dst" 600 "$comp" config || true
-			return 0
-		fi
-		if [ "$rec" = "$new" ]; then
-			# only the user's edits differ from what we wrote last time
+		last=$(printf '%s' "$entry" | cut -f8 | sed -n 's/.*rendered=\([0-9a-f]*\).*/\1/p')
+		[ -n "$last" ] || last=$rec
+		if [ "$last" = "$new" ]; then
+			# nothing new from us; whatever differs is the user's or the gateway's
 			return 1
+		fi
+		if [ "$rec" = "$cur" ] && [ "$origin" = created ]; then
+			put_file "$rendered" "$dst" 600 "$comp" config "rendered=$new" || true
+			return 0
 		fi
 	elif [ "$ADOPT" = 1 ] && ! our_header "$dst"; then
 		if [ "$DRY_RUN" = 1 ]; then
@@ -1866,6 +1874,25 @@ apply_gateway_config() {
 	fi
 }
 
+GWCFG_SHA_AT_START=""
+
+# the gateway may rewrite its config when it starts (an older one fills in a
+# missing server-id and drops comments). When the file matched our record right
+# before the restart, any change since is the gateway's, not the user's.
+rebaseline_gateway_config() {
+	local rec cur line
+	[ "$DRY_RUN" = 1 ] && return 0
+	[ -f "$GW_CONFIG" ] || return 0
+	line=$(inv_get "$GW_CONFIG") || return 0
+	rec=$(printf '%s' "$line" | cut -f3)
+	cur=$(sha256_of "$GW_CONFIG")
+	[ "$cur" != "$rec" ] || return 0
+	[ "$GWCFG_SHA_AT_START" = "$rec" ] || return 0
+	[ "$(printf '%s' "$line" | cut -f4)" = created ] || return 0
+	inv_put file "$GW_CONFIG" "$cur" created - gateway config "gateway-managed,$(printf '%s' "$line" | cut -f8 | sed 's/^gateway-managed,//')"
+	log_line "the gateway rewrote $GW_CONFIG at start; recorded its version"
+}
+
 apply_gateway_service() {
 	local rendered
 	if [ "$NO_SERVICE" = 1 ]; then
@@ -1873,6 +1900,9 @@ apply_gateway_service() {
 		return 0
 	fi
 	step "gateway service"
+	if [ -f "$GW_CONFIG" ]; then
+		GWCFG_SHA_AT_START=$(sha256_of "$GW_CONFIG")
+	fi
 	rendered="$TMP_ROOT/$GW_LABEL.plist"
 	render_plist "$GW_LABEL" "$GW_LOG_DIR" gateway "$BIN_DIR/ay-gateway" -config "$GW_CONFIG" >"$rendered"
 	if put_agent "$GW_LABEL" "$rendered" gateway; then
@@ -1890,6 +1920,7 @@ apply_gateway_service() {
 	step "health check"
 	if health_check "$CLIENT_KEY"; then
 		say "gateway answers on http://127.0.0.1:$PORT"
+		rebaseline_gateway_config
 		return 0
 	fi
 	if [ "$GW_WAS_INSTALLED" = 1 ] && [ -n "$ROLLBACK" ]; then
@@ -1900,9 +1931,9 @@ apply_gateway_service() {
 
 apply_bulkhead() {
 	step "install bulkhead"
-	[ "$DRY_RUN" = 1 ] && { dry "install $PLUGINS_DIR/account-scope.dylib"; return 0; }
-	ensure_dir "$PLUGINS_DIR" 755 bulkhead plugin
-	if put_file "$STAGE/bulkhead/account-scope.dylib" "$PLUGINS_DIR/account-scope.dylib" 644 bulkhead plugin; then
+	[ "$DRY_RUN" = 1 ] && { dry "install $PLUGIN_ARCH_DIR/account-scope.dylib"; return 0; }
+	ensure_dir "$PLUGIN_ARCH_DIR" 755 bulkhead plugin
+	if put_file "$STAGE/bulkhead/account-scope.dylib" "$PLUGIN_ARCH_DIR/account-scope.dylib" 644 bulkhead plugin; then
 		GW_CHANGED=1
 	fi
 	state_set bulkhead.version "$(git_version "$(src_for bulkhead)")"
@@ -1912,10 +1943,10 @@ apply_logbook() {
 	local b uuid rendered
 	step "install logbook"
 	if [ "$DRY_RUN" = 1 ]; then
-		dry "install $PLUGINS_DIR/archive.dylib and archive-write, archive-send, archive-usage in $BIN_DIR"
+		dry "install $PLUGIN_ARCH_DIR/archive.dylib and archive-write, archive-send, archive-usage in $BIN_DIR"
 	else
-		ensure_dir "$PLUGINS_DIR" 755 logbook plugin
-		if put_file "$STAGE/logbook/archive.dylib" "$PLUGINS_DIR/archive.dylib" 644 logbook plugin; then
+		ensure_dir "$PLUGIN_ARCH_DIR" 755 logbook plugin
+		if put_file "$STAGE/logbook/archive.dylib" "$PLUGIN_ARCH_DIR/archive.dylib" 644 logbook plugin; then
 			GW_CHANGED=1
 		fi
 		for b in archive-write archive-send archive-usage; do
@@ -2327,6 +2358,15 @@ EOF2
 		*) rmdir "$path" 2>/dev/null || true ;;
 		esac
 	done <"$dirs"
+	if [ "$PURGE" = 1 ]; then
+		# the gateway writes the management panel next to its config
+		rm -f "$GW_CONFIG_DIR/static/management.html"
+		rmdir "$GW_CONFIG_DIR/static" 2>/dev/null || true
+		# config dirs named after our components, even when an earlier run made them
+		for path in "$GW_CONFIG_DIR" "$AY_CONFIG_DIR" "$LB_CONFIG_DIR"; do
+			rmdir "$path" 2>/dev/null || true
+		done
+	fi
 	if [ "$PURGE" = 1 ] && [ -d "$AUTH_DIR" ] && ! grep -q "^$AUTH_DIR	" "$dirs"; then
 		keep_note "$AUTH_DIR existed before ay-shipyard, so purge leaves it"
 	fi
@@ -2450,6 +2490,7 @@ main() {
 	load_manifest
 	init_runtime
 	init_paths
+	detect_platform
 	case "$CMD" in
 	install) cmd_install ;;
 	uninstall) cmd_uninstall ;;
