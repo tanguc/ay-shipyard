@@ -74,15 +74,15 @@ aybar.min_macos=15.0
 
 # ay CLI; private repository, so downloads need GH_TOKEN or a signed-in gh
 ay.release=github
-ay.version=0.8.0
+ay.version=0.9.0
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
 ay.private=1
 ay.api=https://api.github.com/repos/tanguc/ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
-ay.sha256.aarch64=cbddd09441ced61cc455219537cad0c0a3f23e5587b4db96b97968c04ae791b4
-ay.sha256.amd64=ba117939aafd55084135e9810a528ad1ca945e2586e4a9eaa7d5ee226018f773
+ay.sha256.aarch64=152ce1868397b46a213ccdfaa1fa32cf5f5f9b4e57ec346813d71e8570808301
+ay.sha256.amd64=53a974c0d8ac39ea7b038256b510918dff5fa1cb2decf4c67b072fd3b33d032c
 ay.min_macos=12.0
 ay.claude_models.opus=claude-opus-5-5
 ay.claude_models.sonnet=claude-sonnet-5-5
