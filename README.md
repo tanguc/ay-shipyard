@@ -159,7 +159,7 @@ Uninstall stops the agents, removes every file in the state manifest (newest fir
 ## Tests
 
 ```sh
-bun test                                   # stubbed suite, about 4 minutes
+bun test                                   # stubbed suite, about 3 minutes
 AY_SHIPYARD_E2E=1 bun test tests/e2e.test.ts
 ```
 
