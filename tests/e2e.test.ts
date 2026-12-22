@@ -69,7 +69,7 @@ describe.if(on)("end to end with real builds", () => {
       expect(await sb.models(null)).toBe(401);
       // the real ay accepts the starter config and reads the key from the gateway config
       const ay = Bun.spawnSync([sb.h(".local/bin/ay"), "list"], { env: { HOME: sb.home, PATH: "/usr/bin:/bin" } });
-      expect(ay.stdout.toString()).toContain("cc-claude");
+      expect(ay.stdout.toString()).toMatch(/^claude\b/m);
     } finally {
       proc.kill("SIGTERM");
       await proc.exited;

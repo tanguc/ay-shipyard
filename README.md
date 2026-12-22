@@ -32,8 +32,9 @@ Use `bash`, not `sh`: macOS's `sh` is bash in POSIX mode and works too, but a sy
 Then:
 
 1. Run the installer. At the end it asks `Sign in to an account now? [Y/n]`. Answer yes and `ay login` opens the browser, names the account from its email and writes it into the ay config. If you skip it, or there's no terminal, run `ay login` yourself later.
-2. Open a new terminal, so the `cc-` functions exist (the installer offers to add the line that defines them to your `~/.zshrc`).
-3. Run `cc-claude-<name>`, with the name `ay login` printed.
+2. Run `ay`. The first Claude account you sign in is the default, so plain `ay` starts Claude Code on it, and `ay <name>` starts another account. If the installer added `~/.local/bin` to your `PATH`, open a new terminal first.
+
+No shell functions are needed. If you want one `cc-<profile>` command per profile anyway, run the installer with `--shell-functions`.
 
 On a fresh gateway install it also prints the generated client key once, with the two variables Claude Code needs if you use the gateway without `ay`:
 
@@ -99,9 +100,9 @@ The logbook needs a receiver to ship its data. Without `--logbook-receiver user@
 
 ### ay CLI
 
-The starter `~/.config/ay/config.yaml` has one gateway (`main`, the installed one, with `management_key_file: ~/.config/ay/main.management-key`) and one profile (`claude`, shell function `cc-claude`). The Claude model IDs come from the manifest. ay reads the client key from the gateway config on every run, and the management key from that file.
+The starter `~/.config/ay/config.yaml` has one gateway (`main`, the installed one, with `management_key_file: ~/.config/ay/main.management-key`) and one profile (`claude`, run it with `ay claude`). The Claude model IDs come from the manifest. ay reads the client key from the gateway config on every run, and the management key from that file.
 
-`ay login` (version 0.3.0 and later) adds an `accounts:` entry and, for a Claude account, a `claude-<name>` profile to this file, and rewrites it in its own layout (blank lines go, comments stay). ay-shipyard doesn't count that as an edit of yours, see Config files below.
+Plain `ay` and `ay <name>` need ay 0.4.0 or later. `ay login` (version 0.3.0 and later) adds an `accounts:` entry and, for a Claude account, a `claude-<name>` profile to this file, and rewrites it in its own layout (blank lines go, comments stay). ay-shipyard doesn't count that as an edit of yours, see Config files below.
 
 ## Management key
 
@@ -165,7 +166,8 @@ install.sh [install|uninstall|status|doctor] [options]
 | `--logbook-receiver H` | `user@IP` of the logbook receiver |
 | `--dry-run` | print every action and change nothing: no download, no build, no file, no log, no launchctl call that changes state |
 | `--yes` | never prompt (no sign-in question either); confirms `--purge`; does not edit your shell rc file and never agrees to sudo |
-| `--modify-rc` | add the PATH block and the `ay shell-init` line to your shell rc file without asking |
+| `--modify-rc` | add the PATH block to your shell rc file without asking |
+| `--shell-functions` | also put the `ay shell-init` line, which defines the `cc-<profile>` functions, in that block; plain `ay` and `ay <name>` don't need them |
 | `--no-login` | don't ask to sign in to an account at the end |
 | `--login PROVIDER` | at the end run `ay login --provider PROVIDER --yes` without asking; `claude`, `codex`, `copilot` or `antigravity` |
 | `--no-service` | write no LaunchAgents; the gateway is started by you |
@@ -260,7 +262,15 @@ With sudo allowed it runs `sudo -v` once and then one `sudo` command per step, p
 
 **Downloads.** Every archive's SHA-256 must match both the release's `checksums.txt` and the pin in the manifest; on a mismatch nothing is installed. A plugin's `compat.txt` must name the gateway being installed. Everything is downloaded, verified, unpacked and built in a temp directory before the first file in your home changes. Archives (tar.gz and zip) with absolute or `..` paths are refused, binaries must be Mach-O files for this CPU, and AyBar must carry the bundle id `com.tanguc.aybar`. Only `https://` and `file://` URLs are followed. Quarantine flags are left as they are (see Privacy & Security above). Release binaries are ad-hoc signed by their own release jobs; binaries and dylibs built locally are ad-hoc signed by the installer (`codesign -s - --force`). The installer checks the CPU (arm64 or x86_64, and installs the arm64 build when the shell runs under Rosetta) and the minimum macOS version per component; a default component this Mac is too old for (AyBar needs macOS 15) is skipped with a note.
 
-**PATH and shell functions.** One marked block in your rc file (`~/.zshrc` for zsh, the default, or `~/.bash_profile` for bash) holds up to two lines. The PATH line is there when `~/.local/bin` isn't on PATH, and the `ay shell-init` line, which defines the `cc-` functions such as `cc-claude-<name>`, is there when `ay` is installed:
+**PATH and shell functions.** One marked block in your rc file (`~/.zshrc` for zsh, the default, or `~/.bash_profile` for bash) holds the PATH line, which is there when `~/.local/bin` isn't on PATH:
+
+```sh
+# >>> ay-shipyard >>>
+export PATH="$HOME/.local/bin:$PATH"
+# <<< ay-shipyard <<<
+```
+
+`ay` and `ay <name>` need nothing more. With `--shell-functions`, and when `ay` is installed, the block also holds the `ay shell-init` line, which defines the `cc-` functions such as `cc-claude-<name>`:
 
 ```sh
 # >>> ay-shipyard >>>
@@ -269,9 +279,9 @@ command -v ay >/dev/null && eval "$(ay shell-init zsh)"
 # <<< ay-shipyard <<<
 ```
 
-(`bash` instead of `zsh` in a bash rc file.) The installer asks on a terminal, adds the lines with `--modify-rc`, and with `--yes` alone only prints them. The block is added once, and a later run that finds it without the `ay shell-init` line adds just that line inside it; a rc file that already has an `ay shell-init` line of yours gets none. Uninstall removes the whole block and nothing else, restoring the file byte for byte (including a missing final newline, and deleting the file if the installer created it). An rc file that is a symlink, for example one managed by a dotfiles tool, is never written through.
+(`bash` instead of `zsh` in a bash rc file.) The installer asks on a terminal, adds the lines with `--modify-rc`, and with `--yes` alone only prints them. The block is added once, and a later `--shell-functions` run that finds it without the `ay shell-init` line adds just that line inside it; a rc file that already has an `ay shell-init` line of yours gets none. A block from an earlier release that already has the line keeps it. Uninstall removes the whole block and nothing else, restoring the file byte for byte (including a missing final newline, and deleting the file if the installer created it). An rc file that is a symlink, for example one managed by a dotfiles tool, is never written through.
 
-**Sign-in.** The question at the end of an install, or `--login`, runs the installed `~/.local/bin/ay login` with `AY_CONFIG` set to the config it wrote and its output shown as it comes. It runs only when `ay` is installed and the gateway answers `/v1/models`; otherwise, and with `--yes`, `--no-login` or no terminal, the installer prints ``Next: run `ay login` to sign in``. Ctrl-C ends `ay login`, not the installer, and whatever `ay login` exits with, the install keeps its own exit code. The sign-in itself (browser, account name, pin) is `ay`'s, see its README.
+**Sign-in.** The question at the end of an install, or `--login`, runs the installed `~/.local/bin/ay login` with `AY_CONFIG` set to the config it wrote and its output shown as it comes. It runs only when `ay` is installed and the gateway answers `/v1/models`; otherwise, and with `--yes`, `--no-login` or no terminal, the installer prints ``Next: run `ay login` to sign in`` and `After sign-in, run: ay`. Ctrl-C ends `ay login`, not the installer, and whatever `ay login` exits with, the install keeps its own exit code. The sign-in itself (browser, account name, pin) is `ay`'s, see its README.
 
 **LaunchAgents.** The labels are `com.tanguc.ay-gateway`, `com.tanguc.ay-logbook-writer` and `com.tanguc.ay-logbook-sender`. An install keeps the labels it was made with: an older install under other labels is upgraded and uninstalled under those, read from its state manifest. `AY_SHIPYARD_LABEL_PREFIX` sets another prefix for a fresh install (a throwaway label for a real launchd test, say); changing it on an installed machine needs an uninstall first. A job with another label, like a `local.ay-gateway` you run yourself, is never touched; only the port check notices it when it holds the same port. The installer writes the plist with absolute paths (launchd doesn't expand `~`), boots out a loaded job with the same label, then runs `launchctl bootstrap gui/<uid>` and `kickstart`, and waits for the health check. Uninstall boots the jobs out before it removes their binaries. When HOME or the install paths sit on an external volume it warns that launchd jobs may be denied access at login.
 

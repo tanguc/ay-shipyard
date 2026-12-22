@@ -74,15 +74,15 @@ aybar.min_macos=15.0
 
 # ay CLI; private repository, so downloads need GH_TOKEN or a signed-in gh
 ay.release=github
-ay.version=0.3.0
+ay.version=0.4.1
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
 ay.private=1
 ay.api=https://api.github.com/repos/tanguc/ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
-ay.sha256.aarch64=5bfc58e4a8df73bac9e249f081714428f457e60b511a2712ee67304bd80b0b61
-ay.sha256.amd64=8c49d40f1db37bf0e4d6035102ce23f1b77fa4cef3f344b60724ef2db0f465a7
+ay.sha256.aarch64=3fe3d9d0668ae115cf19701855636a7d7dd7647c807abeb255fa9895adbb4760
+ay.sha256.amd64=7dc44929b2def78c9be7888b51caacd4ca68ffff140539a7c436fd4a6a6ed38c
 ay.min_macos=12.0
 ay.claude_models.opus=claude-opus-5-5
 ay.claude_models.sonnet=claude-sonnet-5-5
@@ -110,8 +110,9 @@ usage: install.sh [install|uninstall|status|doctor] [options]
                          installed but not configured
   --dry-run              print every action, change nothing
   --yes                  non-interactive; answers yes to confirmations, never to sudo
-  --modify-rc            add the PATH block and the ay shell-init line to the shell rc
-                         file without asking
+  --modify-rc            add the PATH block to the shell rc file without asking
+  --shell-functions      also add the ay shell-init line (cc-<profile> functions) to
+                         that block; ay and ay <name> need no functions
   --no-login             do not offer to sign in to an account at the end
   --login PROVIDER       at the end run ay login --provider PROVIDER without asking
                          (claude, codex, copilot or antigravity; opens the browser)
@@ -421,6 +422,7 @@ LOGBOOK_RECEIVER=""
 DRY_RUN=0
 YES=0
 MODIFY_RC=0
+SHELL_FUNCTIONS=0
 NO_LOGIN=0
 LOGIN_PROVIDER=""
 NO_SERVICE=0
@@ -473,6 +475,7 @@ parse_args() {
 		--dry-run) DRY_RUN=1 ;;
 		--yes | -y) YES=1 ;;
 		--modify-rc) MODIFY_RC=1 ;;
+		--shell-functions) SHELL_FUNCTIONS=1 ;;
 		--no-login) NO_LOGIN=1 ;;
 		--login) need_arg "$1" $#; LOGIN_PROVIDER=$2; shift ;;
 		--login=*) LOGIN_PROVIDER=${1#*=} ;;
@@ -3098,12 +3101,13 @@ ay_present() {
 	[ "$DRY_RUN" = 1 ] && contains_word "$COMPONENTS" ay && ! contains_word "$SKIP_COMPONENTS" ay
 }
 
-# one marked block in the rc file holds the PATH line and the ay shell-init line;
-# uninstall removes the whole block, so a line added to it later goes with it
+# one marked block in the rc file holds the PATH line and, with --shell-functions,
+# the ay shell-init line; uninstall removes the whole block, so a line added to
+# it later goes with it
 apply_path() {
 	local rc path_line="" init_line="" lines question what lead="" noun="this line" created=0 addnl=0 last inblock=0 n tmp
 	case ":${PATH:-}:" in *":$BIN_DIR:"*) ;; *) path_line=$(rc_line) ;; esac
-	if ay_present; then init_line=$(shell_init_line); fi
+	if [ "$SHELL_FUNCTIONS" = 1 ] && ay_present; then init_line=$(shell_init_line); fi
 	[ -n "$path_line" ] || [ -n "$init_line" ] || return 0
 	step "PATH"
 	if ! rc=$(rc_file); then
@@ -3234,6 +3238,7 @@ gateway_answers() {
 
 login_hint() {
 	say "Next: run \`ay login\` to sign in"
+	say "After sign-in, run: ay"
 	case ":${PATH:-}:" in *":$BIN_DIR:"*) ;; *)
 		say "(ay is in $BIN_DIR, which is not on your PATH yet: use $BIN_DIR/ay login until you open a new terminal)"
 		;;
@@ -3276,6 +3281,7 @@ offer_login() {
 	fi
 	if ! gateway_answers; then
 		say "Next: start the gateway ($BIN_DIR/ay-gateway -config $GW_CONFIG), then run \`ay login\` to sign in"
+		say "After sign-in, run: ay"
 		return 0
 	fi
 	if [ -n "$LOGIN_PROVIDER" ]; then
