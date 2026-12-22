@@ -4,6 +4,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"os"
@@ -43,6 +45,7 @@ func main() {
 	if Mode == "rewrite" {
 		rewrite(config)
 	}
+	secretHash := hashManagementSecret(config)
 	port, key, err := readConfig(config)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fake gateway:", err)
@@ -61,6 +64,20 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"object":"list","data":[{"id":"fake-model","owned_by":"fake-%s"}]}`, Version)
 	})
+	// like the management API: 404 without a key in the config, 401 for a wrong key
+	http.HandleFunc("/v0/management/config", func(w http.ResponseWriter, r *http.Request) {
+		if secretHash == "" {
+			http.NotFound(w, r)
+			return
+		}
+		auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if fakeHash(auth) != secretHash {
+			http.Error(w, `{"error":"invalid management key"}`, http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"port":"fake"}`)
+	})
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	go func() {
@@ -71,6 +88,36 @@ func main() {
 		fmt.Fprintln(os.Stderr, "fake gateway:", err)
 		os.Exit(1)
 	}
+}
+
+// bcrypt-shaped, not bcrypt: the tests only need "a hash that is not the key"
+func fakeHash(secret string) string {
+	sum := sha256.Sum256([]byte(secret))
+	return "$2a$10$" + hex.EncodeToString(sum[:])[:53]
+}
+
+// like the real gateway, replaces a plain secret-key with its hash at start and
+// returns what the config holds afterwards
+func hashManagementSecret(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	re := regexp.MustCompile(`(?m)^(\s*secret-key:\s*)"?([^"\n]*)"?\s*$`)
+	m := re.FindSubmatch(b)
+	if m == nil || len(m[2]) == 0 {
+		return ""
+	}
+	value := string(m[2])
+	if strings.HasPrefix(value, "$2") {
+		return value
+	}
+	h := fakeHash(value)
+	out := re.ReplaceAllFunc(b, func(line []byte) []byte {
+		return append(append([]byte(nil), re.FindSubmatch(line)[1]...), []byte(`"`+h+`"`)...)
+	})
+	_ = os.WriteFile(path, out, 0o600)
+	return h
 }
 
 // like a gateway that normalizes its config on first start

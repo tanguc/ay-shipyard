@@ -639,6 +639,9 @@ init_paths() {
 	GW_LOG_DIR="$HOME/Library/Logs/ay-gateway"
 	AY_CONFIG_DIR="$HOME/.config/ay"
 	AY_CONFIG="$AY_CONFIG_DIR/config.yaml"
+	MGMT_KEY_FILE="$AY_CONFIG_DIR/$AY_GATEWAY_NAME.management-key"
+	AYBAR_DIR="$HOME/.aybar"
+	AYBAR_CREDS="$AYBAR_DIR/credentials.json"
 	LB_CONFIG_DIR="$HOME/.config/llm-archive"
 	LB_CONFIG="$LB_CONFIG_DIR/archive.yaml"
 	LB_DATA="$HOME/.local/share/llm-archive"
@@ -2052,6 +2055,49 @@ first_client_key() {
 CLIENT_KEY=""
 KEY_IS_NEW=0
 SERVER_ID=""
+# the gateway's name in the ay config; the management key file is named after it
+AY_GATEWAY_NAME=main
+# management key: MGMT_VALUE is what the rendered config holds for secret-key
+# (the plain key we generate, or whatever an existing config already has)
+MGMT_VALUE=""
+MGMT_NEW=0
+MGMT_FILE_NEW=0
+
+# the gateway config is ours to rewrite: absent, or written by us and not edited since
+gw_config_ours_unedited() {
+	[ -e "$GW_CONFIG" ] || return 0
+	[ "$(inv_field "$GW_CONFIG" 4 || true)" = created ] || return 1
+	[ "$(inv_field "$GW_CONFIG" 3 || true)" = "$(sha256_of "$GW_CONFIG")" ]
+}
+
+# first line of the management key file, if it looks like a key
+mgmt_key_from_file() {
+	local k
+	[ -f "$MGMT_KEY_FILE" ] || return 1
+	k=$(head -n 1 "$MGMT_KEY_FILE" | tr -d '\r')
+	case "$k" in '' | *[!A-Za-z0-9_-]*) return 1 ;; esac
+	[ ${#k} -ge 16 ] && [ ${#k} -le 72 ] || return 1
+	printf '%s' "$k"
+}
+
+mgmt_identity() {
+	MGMT_VALUE="" MGMT_NEW=0
+	if [ -f "$GW_CONFIG" ]; then
+		MGMT_VALUE=$(yaml_key_value "$GW_CONFIG" secret-key)
+	fi
+	[ -z "$MGMT_VALUE" ] || return 0
+	# a config of ours with no key yet gets one; any other config is left as it is
+	gw_config_ours_unedited || return 0
+	if [ -e "$MGMT_KEY_FILE" ]; then
+		# a file left by an earlier run: its key goes into the config, the file stays
+		MGMT_VALUE=$(mgmt_key_from_file) || { MGMT_VALUE=""; return 0; }
+	elif [ "$DRY_RUN" = 1 ]; then
+		MGMT_VALUE="<generated>"
+	else
+		MGMT_VALUE=$(openssl rand -hex 32) || die "openssl rand failed"
+	fi
+	MGMT_NEW=1
+}
 
 gateway_identity() {
 	# keep the client key and server id of a config we wrote before
@@ -2074,6 +2120,7 @@ gateway_identity() {
 	if [ -z "$SERVER_ID" ]; then
 		SERVER_ID=$(uuidgen | tr '[:upper:]' '[:lower:]')
 	fi
+	mgmt_identity
 }
 
 render_gateway_config() {
@@ -2091,7 +2138,8 @@ server:
   host: "127.0.0.1"
   port: $PORT
 management:
-  secret-key: ""
+  secret-key: "$MGMT_VALUE"
+  allow-remote: false
   disable-control-panel: true
 access:
   api-keys:
@@ -2134,6 +2182,8 @@ EOF
 }
 
 render_ay_config() {
+	local keyref=$MGMT_KEY_FILE
+	case "$keyref" in "$HOME"/*) keyref="~${keyref#"$HOME"}" ;; esac
 	cat <<EOF
 # written by ay-shipyard; see DESIGN.md in the ay repo for every key
 version: 1
@@ -2145,15 +2195,16 @@ claude_models:
   haiku: $(mf_get ay.claude_models.haiku)
 
 gateways:
-  main:
+  $AY_GATEWAY_NAME:
     url: http://127.0.0.1:$PORT
     config: $GW_CONFIG
+    management_key_file: $keyref
     binary: $BIN_DIR/ay-gateway
     auth_dirs: [$AUTH_DIR]
 
 profiles:
   claude:
-    gateway: main
+    gateway: $AY_GATEWAY_NAME
     models:
       opus: "{opus}"
       sonnet: "{sonnet}"
@@ -2419,6 +2470,18 @@ apply_gateway_config() {
 	local rendered
 	step "gateway config"
 	gateway_identity
+	# the key file goes first: a run that stops before the config is written
+	# reuses its key on the next run
+	if [ "$MGMT_NEW" = 1 ] && [ ! -e "$MGMT_KEY_FILE" ]; then
+		if [ "$DRY_RUN" = 1 ]; then
+			dry "install $MGMT_KEY_FILE"
+		else
+			rendered="$TMP_ROOT/management-key"
+			(umask 077 && printf '%s' "$MGMT_VALUE" >"$rendered") || die "cannot write the management key"
+			put_file "$rendered" "$MGMT_KEY_FILE" 600 gateway secret || true
+			MGMT_FILE_NEW=1
+		fi
+	fi
 	rendered="$TMP_ROOT/config.yaml"
 	render_gateway_config >"$rendered"
 	if put_config "$rendered" "$GW_CONFIG" gateway; then
@@ -2433,6 +2496,23 @@ apply_gateway_config() {
 			KEY_IS_NEW=0
 		fi
 	fi
+	mgmt_note
+}
+
+# a gateway with a management key nobody can read (or none at all) is useless to
+# ay and AyBar; say so once
+mgmt_note() {
+	local have
+	[ "$DRY_RUN" = 1 ] && return 0
+	[ -f "$MGMT_KEY_FILE" ] && return 0
+	[ "$(state_get mgmt_note)" = 1 ] && return 0
+	have=$(yaml_key_value "$GW_CONFIG" secret-key)
+	if [ -n "$have" ]; then
+		say "the gateway has a management key but $MGMT_KEY_FILE does not exist; ay and AyBar need the plain key: write it there (one line, mode 0600) or set AY_GATEWAY_MANAGEMENT_KEY"
+	else
+		say "$GW_CONFIG was kept as it is and has no management.secret-key; to let ay and AyBar change the gateway, set a key there and write the same plain key to $MGMT_KEY_FILE (one line, mode 0600)"
+	fi
+	state_set mgmt_note 1
 }
 
 GWCFG_SHA_AT_START=""
@@ -2450,7 +2530,10 @@ rebaseline_gateway_config() {
 	[ "$cur" != "$rec" ] || return 0
 	[ "$GWCFG_SHA_AT_START" = "$rec" ] || return 0
 	[ "$(printf '%s' "$line" | cut -f4)" = created ] || return 0
-	inv_put file "$GW_CONFIG" "$cur" created - gateway config "gateway-managed,$(printf '%s' "$line" | cut -f8 | sed 's/^gateway-managed,//')"
+	# the next run renders the hash the gateway wrote; record that render as ours
+	MGMT_VALUE=$(yaml_key_value "$GW_CONFIG" secret-key)
+	render_gateway_config >"$TMP_ROOT/config.rerender"
+	inv_put file "$GW_CONFIG" "$cur" created - gateway config "gateway-managed,$(printf '%s' "$line" | cut -f8 | sed 's/^gateway-managed,//; s/rendered=[0-9a-f]*/rendered='"$(sha256_of "$TMP_ROOT/config.rerender")"'/')"
 	log_line "the gateway rewrote $GW_CONFIG at start; recorded its version"
 }
 
@@ -2611,6 +2694,111 @@ apply_aybar() {
 	record_component aybar
 }
 
+# AyBar keeps the gateway management key in ~/.aybar/credentials.json, one flat
+# JSON object of string values. We add our entry once and never touch the others.
+AYBAR_KEY=gateway-management-key
+
+apply_aybar_key() {
+	local key tmp placeholder=__AY_SHIPYARD_KEY__ flat
+	if ! { contains_word "$COMPONENTS" aybar && ! contains_word "$SKIP_COMPONENTS" aybar; } &&
+		! contains_word "$(state_get components)" aybar; then
+		return 0
+	fi
+	# asked once: an entry the user removes later stays removed
+	[ -z "$(state_get aybar_key)" ] || return 0
+	if [ "$DRY_RUN" = 1 ]; then
+		if [ "$MGMT_NEW" = 1 ] || [ -f "$MGMT_KEY_FILE" ]; then dry "add $AYBAR_KEY to $AYBAR_CREDS"; fi
+		return 0
+	fi
+	key=$(mgmt_key_from_file) || return 0
+	step "install aybar"
+	if [ -L "$AYBAR_CREDS" ] || [ -L "$AYBAR_DIR" ]; then
+		warn "$AYBAR_CREDS is a symlink; set the gateway key in AyBar > Settings > Gateway instead"
+		state_set aybar_key skipped
+		return 0
+	fi
+	tmp="$AYBAR_DIR/.credentials.json.ay-shipyard.$$"
+	if [ ! -e "$AYBAR_CREDS" ]; then
+		ensure_dir "$AYBAR_DIR" 700 aybar creds
+		add_cleanup "$tmp"
+		(umask 077 && printf '{"%s":"%s"}' "$AYBAR_KEY" "$key" >"$tmp") || die "cannot write $AYBAR_CREDS"
+		mv -f "$tmp" "$AYBAR_CREDS" || die "cannot write $AYBAR_CREDS"
+		state_set aybar_key created-file
+		say "wrote the management key into $AYBAR_CREDS"
+		return 0
+	fi
+	flat=$(plutil -convert json -o - "$AYBAR_CREDS" 2>/dev/null | tr -d ' \t\n') || flat=""
+	case "$flat" in
+	"{}")
+		add_cleanup "$tmp"
+		(umask 077 && printf '{"%s":"%s"}' "$AYBAR_KEY" "$key" >"$tmp") || die "cannot write $AYBAR_CREDS"
+		mv -f "$tmp" "$AYBAR_CREDS" || die "cannot write $AYBAR_CREDS"
+		state_set aybar_key created-entry
+		say "added the management key to $AYBAR_CREDS"
+		return 0
+		;;
+	"{"*) ;;
+	*)
+		warn "$AYBAR_CREDS is not a JSON object; set the gateway key in AyBar > Settings > Gateway instead"
+		return 0
+		;;
+	esac
+	if plutil -extract "$AYBAR_KEY" raw -o - "$AYBAR_CREDS" >/dev/null 2>&1; then
+		say "$AYBAR_CREDS already has $AYBAR_KEY; left as it is"
+		state_set aybar_key present
+		return 0
+	fi
+	add_cleanup "$tmp"
+	(umask 077 && cp "$AYBAR_CREDS" "$tmp") || die "cannot copy $AYBAR_CREDS"
+	plutil -insert "$AYBAR_KEY" -string "$placeholder" "$tmp" >/dev/null 2>&1 || {
+		rm -f "$tmp"
+		warn "could not add the key to $AYBAR_CREDS; set it in AyBar > Settings > Gateway instead"
+		return 0
+	}
+	# the key goes through the environment, not an argument list
+	(umask 077 && AY_SHIPYARD_KEY=$key awk -v p="$placeholder" '{ gsub(p, ENVIRON["AY_SHIPYARD_KEY"]); print }' "$tmp" >"$tmp.2") ||
+		die "cannot write $AYBAR_CREDS"
+	mv -f "$tmp.2" "$AYBAR_CREDS" || die "cannot write $AYBAR_CREDS"
+	rm -f "$tmp"
+	state_set aybar_key created-entry
+	say "added the management key to $AYBAR_CREDS"
+}
+
+# take back what apply_aybar_key added, and only that
+remove_aybar_key() {
+	local mode cur want flat tmp
+	mode=$(state_get aybar_key)
+	case "$mode" in created-file | created-entry) ;; *) return 0 ;; esac
+	[ -f "$AYBAR_CREDS" ] && [ ! -L "$AYBAR_CREDS" ] || return 0
+	cur=$(plutil -extract "$AYBAR_KEY" raw -o - "$AYBAR_CREDS" 2>/dev/null || true)
+	[ -n "$cur" ] || return 0
+	want=$(mgmt_key_from_file || true)
+	if [ -n "$want" ] && [ "$cur" != "$want" ]; then
+		keep_note "$AYBAR_CREDS ($AYBAR_KEY was changed since install)"
+		return 0
+	fi
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "remove $AYBAR_KEY from $AYBAR_CREDS"
+		return 0
+	fi
+	step "remove $AYBAR_CREDS"
+	flat=$(plutil -convert json -o - "$AYBAR_CREDS" 2>/dev/null | tr -d ' \t\n' || true)
+	if [ "$mode" = created-file ] && [ "$flat" = "{\"$AYBAR_KEY\":\"$cur\"}" ]; then
+		rm -f "$AYBAR_CREDS"
+		log_line "removed $AYBAR_CREDS"
+		return 0
+	fi
+	tmp="$AYBAR_DIR/.credentials.json.ay-shipyard.$$"
+	(umask 077 && cp "$AYBAR_CREDS" "$tmp") || die "cannot copy $AYBAR_CREDS"
+	if plutil -remove "$AYBAR_KEY" "$tmp" >/dev/null 2>&1; then
+		mv -f "$tmp" "$AYBAR_CREDS"
+		log_line "removed $AYBAR_KEY from $AYBAR_CREDS"
+	else
+		rm -f "$tmp"
+		keep_note "$AYBAR_CREDS (could not remove $AYBAR_KEY)"
+	fi
+}
+
 rc_file() {
 	case "$(basename "${SHELL:-}")" in
 	zsh) printf '%s\n' "${ZDOTDIR:-$HOME}/.zshrc" ;;
@@ -2694,6 +2882,11 @@ print_summary() {
 		printf '  export ANTHROPIC_BASE_URL=http://127.0.0.1:%s\n' "$PORT"
 		printf '  export ANTHROPIC_AUTH_TOKEN=%s\n' "$CLIENT_KEY"
 		printf 'Sign in to a provider: %s -config %s -claude-login\n' "$BIN_DIR/ay-gateway" "$GW_CONFIG"
+	fi
+	if [ "$MGMT_FILE_NEW" = 1 ]; then
+		printf '\nGateway management key: stored in %s (mode 0600), not shown.\n' "$MGMT_KEY_FILE"
+		printf 'It unlocks the management API, the MCP server at http://127.0.0.1:%s/mcp (Authorization: Bearer <key>),\n' "$PORT"
+		printf 'the AyBar gateway switches and ay login. README: "Management key".\n'
 	fi
 	print_approvals
 }
@@ -2795,6 +2988,7 @@ cmd_install() {
 		apply_gateway_config
 		apply_gateway_service
 	fi
+	apply_aybar_key
 	apply_path
 	STEP="done"
 	print_summary
@@ -2885,6 +3079,8 @@ cmd_uninstall() {
 		launchctl_bootout "$label"
 	done <"$INVENTORY"
 
+	remove_aybar_key
+
 	# files, newest first
 	n=$(awk 'END { print NR }' "$INVENTORY")
 	while [ "$n" -gt 0 ]; do
@@ -2922,6 +3118,8 @@ EOF2
 			continue
 		fi
 		cur=$(any_sha "$path")
+		# a key rotated by hand is still the file we made
+		[ "$class" != secret ] || cur=$sha
 		if [ "$cur" != "$sha" ] && [ "$FORCE" != 1 ] && [ "$class" != config ]; then
 			if [ "$class" = confignew ]; then
 				keep_note "$path (you edited it)"
@@ -3062,6 +3260,36 @@ cmd_status() {
 
 DOC_FAIL=0
 
+doctor_management_key() {
+	local mode key code
+	if [ ! -f "$MGMT_KEY_FILE" ]; then
+		# a recorded file that went missing is already reported above
+		inv_get "$MGMT_KEY_FILE" >/dev/null ||
+			doc_warn "no management key file at $MGMT_KEY_FILE; ay login and AyBar cannot change the gateway (see README, Management key)"
+		return 0
+	fi
+	mode=$(stat -f %Lp "$MGMT_KEY_FILE" 2>/dev/null || true)
+	if [ "$mode" = 600 ]; then
+		doc_ok "management key file $MGMT_KEY_FILE is mode 0600"
+	else
+		doc_fail "management key file $MGMT_KEY_FILE is mode ${mode:-unknown}, want 0600"
+	fi
+	key=$(head -n 1 "$MGMT_KEY_FILE" | tr -d '\r')
+	if [ -z "$key" ]; then
+		doc_fail "management key file $MGMT_KEY_FILE is empty"
+		return 0
+	fi
+	code=$(printf 'header = "Authorization: Bearer %s"\n' "$key" |
+		curl -s -o /dev/null -w '%{http_code}' --max-time 3 -K - "http://127.0.0.1:$PORT/v0/management/config" 2>/dev/null || true)
+	case "$code" in
+	200) doc_ok "management API accepts the key in $MGMT_KEY_FILE" ;;
+	000 | "") doc_fail "nothing answers the management API on port $PORT" ;;
+	401 | 403) doc_fail "the gateway rejected the key in $MGMT_KEY_FILE (rotated? write the plain key of management.secret-key there)" ;;
+	404) doc_fail "the management API is off: the gateway config has no management.secret-key" ;;
+	*) doc_fail "management API on port $PORT answered HTTP $code" ;;
+	esac
+}
+
 # a quarantine flag the user has not approved yet; macOS sets bit 0x40 of the
 # flags field once they did
 quarantine_pending() {
@@ -3110,7 +3338,7 @@ cmd_doctor() {
 		cur=$(any_sha "$path")
 		if [ "$cur" != "$sha" ]; then
 			case "$class" in
-			config) doc_warn "changed since install: $path" ;;
+			config | secret) doc_warn "changed since install: $path" ;;
 			*) doc_fail "changed since install: $path" ;;
 			esac
 		fi
@@ -3144,6 +3372,9 @@ cmd_doctor() {
 		000 | "") doc_fail "nothing answers on port $PORT" ;;
 		*) doc_fail "gateway on port $PORT answered HTTP $code" ;;
 		esac
+	fi
+	if contains_word "$(state_get components)" gateway && [ -f "$GW_CONFIG" ]; then
+		doctor_management_key
 	fi
 	if is_external "$HOME" || is_external "$BIN_DIR"; then
 		doc_warn "install paths are on an external volume; LaunchAgents may be denied access"
