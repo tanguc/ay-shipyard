@@ -78,6 +78,34 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"port":"fake"}`)
 	})
+	// the two lists the installer counts for its telemetry: logins by type and
+	// plugins by id, with names and emails in them that must never leave the machine
+	managed := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if secretHash == "" {
+				http.NotFound(w, r)
+				return
+			}
+			auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if fakeHash(auth) != secretHash {
+				http.Error(w, `{"error":"invalid management key"}`, http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, body)
+		}
+	}
+	http.HandleFunc("/v0/management/auth-files", managed(`{"observed_at":"2026-12-22T10:00:00Z","files":[`+
+		`{"id":"claude-planted-ann@example.invalid.json","name":"claude-planted-ann@example.invalid.json","type":"claude","provider":"claude","label":"planted-ann@example.invalid","runtime_only":false,"disabled":false},`+
+		`{"id":"claude-planted-bob@example.invalid.json","name":"claude-planted-bob@example.invalid.json","type":"claude","provider":"claude","label":"planted-bob@example.invalid","runtime_only":false,"disabled":true},`+
+		`{"id":"codex-planted-cy.json","name":"codex-planted-cy.json","type":"codex","provider":"codex","label":"planted-cy@example.invalid","runtime_only":false,"disabled":false},`+
+		`{"id":"github-copilot-planted.json","name":"github-copilot-planted.json","type":"github-copilot","provider":"github-copilot","label":"planted-dee","runtime_only":false,"disabled":false},`+
+		`{"id":"kimi-planted.json","name":"kimi-planted.json","type":"kimi","provider":"kimi","label":"planted-eve","runtime_only":false,"disabled":false},`+
+		`{"id":"cfg-claude-key","name":"cfg-claude-key","type":"claude","provider":"claude","label":"planted-config-key","runtime_only":true,"disabled":false}]}`))
+	http.HandleFunc("/v0/management/plugins", managed(`{"plugins_enabled":true,"plugins_dir":"plugins","plugins":[`+
+		`{"id":"account-scope","path":"darwin/arm64/account-scope.dylib","enabled":true,"effective_enabled":true},`+
+		`{"id":"archive","path":"darwin/arm64/archive.dylib","enabled":false,"effective_enabled":false},`+
+		`{"id":"planted-private-plugin","path":"planted.dylib","enabled":true,"effective_enabled":true}]}`))
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	go func() {

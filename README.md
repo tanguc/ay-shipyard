@@ -52,6 +52,7 @@ With neither, a default install skips `ay` with a note and installs the rest; `-
 | ay-logbook | `logbook` | `archive.dylib` next to the other plugins, `~/.local/bin/archive-{write,send,usage}`, `~/.config/llm-archive/archive.yaml`, LaunchAgents `com.tanguc.ay-logbook-writer` and `com.tanguc.ay-logbook-sender` |
 | ay CLI | `ay` | `~/.local/bin/ay`, `~/.config/ay/config.yaml` |
 | management key | with `gateway` | `~/.config/ay/main.management-key`, and an entry in `~/.aybar/credentials.json` when AyBar is installed (see Management key) |
+| install ID | with telemetry on | `~/.config/ay/install-id` (mode 0600), a random UUID sent with the install statistics (see Telemetry); removed by `uninstall` |
 | AyBar | `aybar` (or `ay-bar`, its repository name) | `/Applications/AyBar.app`, or `~/Applications/AyBar.app` (see sudo below) |
 
 ### Release mode and build mode
@@ -159,13 +160,21 @@ install.sh [install|uninstall|status|doctor] [options]
 | `--purge` | uninstall also removes configs, credentials and data |
 | `--use-sudo` | allow sudo for a target outside your home that you can't write |
 | `--allow-root` | run as root anyway |
-| `--no-telemetry` | send no anonymous install stats (see Telemetry) |
+| `--no-telemetry` | send no install statistics (see Telemetry) |
 
 Exit codes: 0 done, 1 failed while changing things (the state manifest lists what is there, `uninstall` removes it), 2 usage error, 3 refused before changing anything.
 
 ## Telemetry
 
-ay-shipyard sends one anonymous event at the end of each `install`, `uninstall` and `doctor` run, so we can see which versions get installed and which steps fail. It says so on its first lines, before it does anything. `status`, `--dry-run`, a usage error (exit 2) and a run you interrupt send nothing.
+ay-shipyard sends one event at the end of each `install`, `uninstall` and `doctor` run, so we can see which versions get installed, on what kind of Mac, and which steps fail. It says so on its first lines, before it does anything:
+
+```
+ay-shipyard sends install statistics: versions, Mac model, CPU, RAM, free disk, locale, time zone, an install ID, your setup choices and, on upgrade and doctor, login and plugin counts.
+The receiver stores your IP address and the location derived from it (country, region, city, network) to count usage by country, and keeps it indefinitely.
+Turn it off with --no-telemetry or AY_TELEMETRY=0 (DO_NOT_TRACK=1 works too).
+```
+
+`status`, `--dry-run`, a usage error (exit 2) and a run you interrupt send nothing.
 
 Turn it off with any of:
 
@@ -173,9 +182,11 @@ Turn it off with any of:
 - `AY_TELEMETRY=0` (also `false`, `no`, `off`)
 - `DO_NOT_TRACK=1` (any value but empty, `0` or `false`)
 
-The event goes to the `telemetry.url` in the manifest, `https://ay-telemetry.driftops.cloud/v1/install`; an empty URL sends nothing at all. The request is a single `curl` POST over `https://` only, in the background, with a 3 second limit and no retry; it never delays or fails the run, and `~/.curlrc` is not read for it.
+With telemetry off nothing is sent, no install ID is created and the gateway is not asked for its counts. An empty `telemetry.url` in the manifest sends nothing either.
 
-The body is this JSON object and nothing else:
+The event goes to the `telemetry.url` in the manifest, `https://ay-telemetry.driftops.cloud/v1/install`. The request is a single `curl` POST over `https://` only, in the background, with a 3 second limit and no retry; it never delays or fails the run, and `~/.curlrc` is not read for it.
+
+The body is this JSON object and nothing else. The fields marked optional are left out when the installer cannot read them:
 
 | Field | Values |
 | --- | --- |
@@ -187,14 +198,32 @@ The body is this JSON object and nothing else:
 | `result` | `ok` or `failed` |
 | `failed_step` | empty when `ok`; on failure one fixed step name such as `preflight`, `fetch-gateway`, `install-ay`, `health-check` or `remove-file`, never a message or a path. `doctor` failing its checks counts as `failed` at `doctor` |
 | `duration` | how long the run took: `0-10s`, `10-30s`, `30-60s`, `1-2m`, `2-5m`, `5-10m` or `10m+` |
+| `selected_components` | the components the run was asked to set up (for uninstall and doctor, the ones installed), from the same five names as `components` |
+| `aybar` | `true` when AyBar is part of the run (installed, or installed before an uninstall or doctor) |
+| `sudo_used` | `true` when a step of this run used `sudo` |
+| `source` | `release`, or `checkout` when a component was built from a source checkout |
+| `flags` | the names of the options you passed, from a fixed list (`components`, `source`, `src-dir`, `src`, `release-base-url`, `manifest`, `port`, `prefix`, `logbook-receiver`, `yes`, `modify-rc`, `no-service`, `adopt`, `force`, `purge`, `use-sudo`, `allow-root`), never a value |
+| `install_id` | optional: a random UUID v4 made at the first install and kept in `~/.config/ay/install-id` (mode 0600), reused by later runs and deleted by `uninstall`. It is not derived from the hardware or from any user data. Left out when no file exists, for example after an install with telemetry off |
+| `mac_model` | optional: the model identifier from `sysctl hw.model`, such as `Mac16,1` |
+| `cpu` | optional: the CPU name from `sysctl machdep.cpu.brand_string`, such as `Apple M4 Pro`, at most 64 plain characters |
+| `ram_gb` | optional: installed memory in whole GiB, such as `24` |
+| `disk_free` | optional: free space on the volume holding your home folder, in a bucket: `<20G`, `20-50G`, `50-100G`, `100-250G` or `250G+` |
+| `locale` | optional: the system locale, such as `fr_FR` |
+| `timezone` | optional: the IANA time zone name from the `/etc/localtime` link, such as `Europe/Paris` |
+| `logins` | optional, on `doctor` and `upgrade` only, and only when the gateway you installed answers on this machine and its management key file is there: how many logins the gateway holds per type (`claude`, `codex`, `copilot`, `gemini`, `antigravity`, `other`), for example `{"claude":2,"codex":1}`. Counts only, never an account name, email, file name or key. Logins the gateway holds from its config file are not counted |
+| `plugins_enabled` | optional, same conditions as `logins`: which of the gateway's own plugins are enabled, from `account-scope` and `archive`. Other plugins are not named |
 
 Example:
 
 ```json
-{"installer":"0.4.0","command":"install","components":{"gateway":"0.2.1","bulkhead":"0.1.1"},"macos":"15.2","arch":"aarch64","result":"ok","failed_step":"","duration":"30-60s"}
+{"installer":"0.4.0","command":"upgrade","components":{"gateway":"0.2.1","bulkhead":"0.1.1"},"macos":"15.2","arch":"aarch64","result":"ok","failed_step":"","duration":"30-60s","selected_components":["gateway","bulkhead"],"aybar":false,"sudo_used":false,"source":"release","flags":["yes"],"install_id":"3f9c2a64-7d1e-4b58-9a0c-5e2d8f6b1a73","mac_model":"Mac16,1","cpu":"Apple M4 Pro","ram_gb":24,"disk_free":"100-250G","locale":"fr_FR","timezone":"Europe/Paris","logins":{"claude":2,"codex":1},"plugins_enabled":["account-scope"]}
 ```
 
-No identifier of any kind is sent: no machine or install ID, no user or host name, no path, no error text. Every value is cut down to a fixed word or a plain version number before it's sent. The receiver is self-hosted, run by the AyStack maintainer. It accepts only this exact shape (`telemetry/src/schema.ts` is the contract the tests check the installer against), and it stores no IP addresses or headers.
+What is kept. The receiver is self-hosted and run by another team. For each event it stores the time it arrived (UTC, to the millisecond), the IP address of the request, the country, region, city, network number (ASN) and network name looked up from that address in a local database, and the body above. It stores no request headers and no user agent. There is no expiry: all of it is kept indefinitely. The IP address is not in the body; the receiver reads it from the connection. The home router in front of the receiver also keeps its usual connection log (client IP, 31 days). The location is used to count usage by country.
+
+The body is checked against one exact shape (`telemetry/src/schema.ts` is the contract the tests check the installer against): every value is cut down to a fixed word, a number or a strict pattern before it's sent, so no user or host name, path, error text, account name or email can be in it. To stop all of it, use any of the switches above.
+
+IP Geolocation by [DB-IP](https://db-ip.com) (IP to City Lite and IP to ASN Lite, CC BY 4.0).
 
 ## Side effects
 
@@ -235,7 +264,7 @@ It asks on a terminal, adds it with `--modify-rc`, and with `--yes` alone only p
 
 **Builds.** Build mode runs `go build` (and Tuist and `xcodebuild` for AyBar) in your checkouts with your Go settings, so Go uses its usual build cache and module cache and keeps its local telemetry counters under `~/Library/Application Support/go`. The outputs go to a temp directory, never into the checkout, except for AyBar: Tuist generates its Xcode project inside the AyBar checkout. Go is not allowed to download a newer toolchain on its own: when the installed Go is older than a `go.mod` asks for, the installer stops and says so.
 
-**The gateway's own files.** At runtime ay-gateway creates `~/.ay-gateway/kv.db`, shadow copies of loaded plugins in `<plugins.dir>/.shadow/`, `$TMPDIR/ay-pluginhost/`, and, when the control panel is on, `~/.config/ay-gateway/static/management.html`. The installer turns the control panel off. The gateway contacts upstream services at startup (model catalogs, client version checks); that is the gateway's behavior, not the installer's. ay-shipyard itself sends nothing anywhere except the release downloads (and, for the private `ay`, the GitHub API or `gh` calls that fetch its release) and the one anonymous event described under Telemetry.
+**The gateway's own files.** At runtime ay-gateway creates `~/.ay-gateway/kv.db`, shadow copies of loaded plugins in `<plugins.dir>/.shadow/`, `$TMPDIR/ay-pluginhost/`, and, when the control panel is on, `~/.config/ay-gateway/static/management.html`. The installer turns the control panel off. The gateway contacts upstream services at startup (model catalogs, client version checks); that is the gateway's behavior, not the installer's. ay-shipyard itself sends nothing anywhere except the release downloads (and, for the private `ay`, the GitHub API or `gh` calls that fetch its release) and the one event described under Telemetry.
 
 ## Uninstall
 

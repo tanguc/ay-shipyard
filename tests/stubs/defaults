@@ -1,0 +1,11 @@
+#!/bin/bash
+# AppleLocale comes from STUB_LOCALE (empty prints nothing and fails, like a missing key);
+# every other read gets the real defaults
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+if [ "${1:-}" = read ] && [ "${2:-}" = -g ] && [ "${3:-}" = AppleLocale ]; then
+	[ -n "${STUB_LOCALE-fr_FR}" ] || exit 1
+	echo "${STUB_LOCALE-fr_FR}"
+	exit 0
+fi
+exec /usr/bin/defaults "$@"

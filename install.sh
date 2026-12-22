@@ -21,7 +21,7 @@ embedded_manifest() {
 # release, so every component lists all of them, empty when release=none.
 manifest_version=1
 
-# anonymous install stats (README: Telemetry); empty sends nothing
+# install statistics (README: Telemetry); empty sends nothing
 telemetry.url=https://ay-telemetry.driftops.cloud/v1/install
 
 # ay-gateway
@@ -118,7 +118,7 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --purge                uninstall also removes config, credentials and data
   --use-sudo             allow sudo for a target outside your home that you cannot write
   --allow-root           run as root (files in HOME would become root-owned)
-  --no-telemetry         send no anonymous install stats (AY_TELEMETRY=0 or
+  --no-telemetry         send no install statistics (AY_TELEMETRY=0 or
                          DO_NOT_TRACK=1 do the same)
   -h, --help             this help
 
@@ -436,6 +436,10 @@ parse_args() {
 	local saw_cmd=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
+		--*) telemetry_flag "${1#--}" ;;
+		-y) telemetry_flag yes ;;
+		esac
+		case "$1" in
 		install | uninstall | status | doctor)
 			if [ "$saw_cmd" = 1 ]; then
 				printf 'error: more than one command\n' >&2
@@ -640,6 +644,7 @@ init_paths() {
 	AY_CONFIG_DIR="$HOME/.config/ay"
 	AY_CONFIG="$AY_CONFIG_DIR/config.yaml"
 	MGMT_KEY_FILE="$AY_CONFIG_DIR/$AY_GATEWAY_NAME.management-key"
+	INSTALL_ID_FILE="$AY_CONFIG_DIR/install-id"
 	AYBAR_DIR="$HOME/.aybar"
 	AYBAR_CREDS="$AYBAR_DIR/credentials.json"
 	LB_CONFIG_DIR="$HOME/.config/llm-archive"
@@ -746,17 +751,29 @@ open_log() {
 }
 
 # --- telemetry --------------------------------------------------------------
-# one anonymous event per install, upgrade, uninstall or doctor run, posted to
+# one event per install, upgrade, uninstall or doctor run, posted to
 # telemetry.url from the manifest (README, Telemetry, lists every field). Each
-# value is cut down here to a fixed word or a plain version number, so no path,
-# name or message can reach the payload
+# value is cut down here to a fixed word, a number or a strict pattern, so no
+# path, name or message can reach the payload
 
 TELEMETRY_URL=""
 TELEMETRY_START=0
 # component=version list from the state file before the run
 TELEMETRY_PREV=""
+# 1 when any component installed before the run was built from a checkout
+TELEMETRY_PREV_BUILD=0
+# the install ID as it was before the run; an install creates one when there is none
+TELEMETRY_ID=""
+# flag names from the allowlist, comma separated, never their values
+TELEMETRY_FLAGS=""
+TELEMETRY_FLAG_LIST="components,source,src-dir,src,release-base-url,manifest,port,prefix,logbook-receiver,yes,modify-rc,no-service,adopt,force,purge,use-sudo,allow-root"
 TELEMETRY_RELEASE_RE='^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$'
 TELEMETRY_MACOS_RE='^[0-9]{1,3}(\.[0-9]{1,3}){0,2}$'
+TELEMETRY_UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+TELEMETRY_MODEL_RE='^[A-Za-z]{2,16}[0-9]{1,3},[0-9]{1,2}$'
+TELEMETRY_CPU_RE='^[A-Za-z0-9 ().@+-]{1,64}$'
+TELEMETRY_LOCALE_RE='^[a-z]{2,3}(-[A-Za-z]{4})?(_[A-Z]{2})?$'
+TELEMETRY_ZONE_RE='^[A-Za-z][A-Za-z0-9_+-]{0,31}(/[A-Za-z0-9_+-]{1,32}){0,2}$'
 
 telemetry_on() {
 	[ "$NO_TELEMETRY" = 1 ] && return 1
@@ -770,8 +787,17 @@ telemetry_on() {
 
 telemetry_notice() {
 	telemetry_on || return 0
-	printf 'ay-shipyard sends anonymous install stats: versions, macOS version, CPU type, result and duration, no IDs, names or paths.\n' >&2
-	printf 'Turn them off with --no-telemetry or AY_TELEMETRY=0 (DO_NOT_TRACK=1 works too).\n' >&2
+	printf 'ay-shipyard sends install statistics: versions, Mac model, CPU, RAM, free disk, locale, time zone, an install ID, your setup choices and, on upgrade and doctor, login and plugin counts.\n' >&2
+	printf 'The receiver stores your IP address and the location derived from it (country, region, city, network) to count usage by country, and keeps it indefinitely.\n' >&2
+	printf 'Turn it off with --no-telemetry or AY_TELEMETRY=0 (DO_NOT_TRACK=1 works too).\n' >&2
+}
+
+# telemetry_flag NAME: remember a flag name when it is on the allowlist
+telemetry_flag() {
+	local n=${1%%=*}
+	contains_word "$TELEMETRY_FLAG_LIST" "$n" || return 0
+	contains_word "$TELEMETRY_FLAGS" "$n" && return 0
+	TELEMETRY_FLAGS="${TELEMETRY_FLAGS:+$TELEMETRY_FLAGS,}$n"
 }
 
 telemetry_snapshot() {
@@ -780,8 +806,38 @@ telemetry_snapshot() {
 	for c in gateway bulkhead logbook ay aybar; do
 		contains_word "$have" "$c" || continue
 		out="${out:+$out,}$c=$(state_get "$c.version")"
+		[ "$(state_get "$c.source")" = build ] && TELEMETRY_PREV_BUILD=1
 	done
 	TELEMETRY_PREV=$out
+	TELEMETRY_ID=$(telemetry_read_id)
+}
+
+# the install ID in its file, when the file holds a UUID v4
+telemetry_read_id() {
+	local v
+	[ -f "$INSTALL_ID_FILE" ] || return 0
+	v=$(head -n 1 "$INSTALL_ID_FILE" 2>/dev/null | tr -d '\r') || return 0
+	if [[ $v =~ $TELEMETRY_UUID_RE ]]; then printf '%s\n' "$v"; fi
+}
+
+# first install with telemetry on: a random UUID, never derived from the machine or the user.
+# Recorded like any file we write, so uninstall removes it; later runs reuse it
+telemetry_ensure_id() {
+	local tmp sha
+	telemetry_on || return 0
+	has_cmd curl || return 0
+	if [ -n "$TELEMETRY_ID" ]; then
+		# a hand-edited ID is still ours; keep the record in step with the file
+		sha=$(sha256_of "$INSTALL_ID_FILE") || return 0
+		[ "$(inv_field "$INSTALL_ID_FILE" 3 || true)" = "$sha" ] && return 0
+		inv_put file "$INSTALL_ID_FILE" "$sha" "$(inv_field "$INSTALL_ID_FILE" 4 || echo created)" - shipyard telemetry
+		return 0
+	fi
+	tmp="$TMP_ROOT/install-id"
+	(umask 077 && uuidgen | tr '[:upper:]' '[:lower:]' >"$tmp") 2>/dev/null || return 0
+	[[ $(head -n 1 "$tmp") =~ $TELEMETRY_UUID_RE ]] || return 0
+	put_file "$tmp" "$INSTALL_ID_FILE" 600 shipyard telemetry || true
+	TELEMETRY_ID=$(telemetry_read_id)
 }
 
 # a release version as is, anything else (a build ahead of its tag, unknown) as other
@@ -827,37 +883,145 @@ telemetry_duration() {
 	fi
 }
 
+# the machine profile as JSON members, each with a leading comma; a value that
+# cannot be read or does not match its pattern is left out
+# shellcheck disable=SC2329 # runs from the EXIT trap
+telemetry_profile() {
+	local out="" v kb gb zone
+	v=$(sysctl -n hw.model 2>/dev/null || true)
+	if [[ $v =~ $TELEMETRY_MODEL_RE ]]; then out="$out,\"mac_model\":\"$v\""; fi
+	v=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)
+	if [[ $v =~ $TELEMETRY_CPU_RE ]]; then out="$out,\"cpu\":\"$v\""; fi
+	v=$(sysctl -n hw.memsize 2>/dev/null || true)
+	case "$v" in '' | *[!0-9]*) ;; *)
+		gb=$(((v + 536870912) / 1073741824))
+		if [ "$gb" -ge 1 ] && [ "$gb" -le 4096 ]; then out="$out,\"ram_gb\":$gb"; fi
+		;;
+	esac
+	kb=$(df -Pk "$HOME" 2>/dev/null | awk 'NR == 2 { print $4 }' || true)
+	case "$kb" in '' | *[!0-9]*) ;; *)
+		gb=$((kb / 1048576))
+		if [ "$gb" -lt 20 ]; then v='<20G'
+		elif [ "$gb" -lt 50 ]; then v=20-50G
+		elif [ "$gb" -lt 100 ]; then v=50-100G
+		elif [ "$gb" -lt 250 ]; then v=100-250G
+		else v=250G+
+		fi
+		out="$out,\"disk_free\":\"$v\""
+		;;
+	esac
+	v=$(defaults read -g AppleLocale 2>/dev/null || true)
+	v=${v%%@*}
+	if [[ $v =~ $TELEMETRY_LOCALE_RE ]]; then out="$out,\"locale\":\"$v\""; fi
+	zone=$(readlink /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo[^/]*/##' || true)
+	if [[ $zone =~ $TELEMETRY_ZONE_RE ]]; then out="$out,\"timezone\":\"$zone\""; fi
+	printf '%s' "$out"
+}
+
+# JSON members for the gateway's login counts and enabled plugins, from its
+# management API on this machine, with a leading comma; nothing when the key
+# file is missing or the gateway does not answer. Counts only: provider types
+# and plugin ids come from fixed lists, so no name, email or file name is read
+# into the payload
+# shellcheck disable=SC2329 # runs from the EXIT trap
+telemetry_gateway_usage() {
+	local key body i n d r p out="" list="" found="" id en
+	contains_word "$(state_get components)" gateway || return 0
+	key=$(mgmt_key_from_file) || return 0
+	body=$(printf 'header = "Authorization: Bearer %s"\n' "$key" |
+		curl -q -s --fail --max-time 2 -K - "http://127.0.0.1:$PORT/v0/management/auth-files" 2>/dev/null) || return 0
+	n=$(printf '%s' "$body" | plutil -extract files raw -o - - 2>/dev/null) || return 0
+	case "$n" in '' | *[!0-9]*) return 0 ;; esac
+	[ "$n" -le 200 ] || n=200
+	i=0
+	while [ "$i" -lt "$n" ]; do
+		# a credential the gateway holds in memory from its config is not a login
+		r=$(printf '%s' "$body" | plutil -extract "files.$i.runtime_only" raw -o - - 2>/dev/null || echo false)
+		d=$(printf '%s' "$body" | plutil -extract "files.$i.type" raw -o - - 2>/dev/null || echo other)
+		i=$((i + 1))
+		[ "$r" = true ] && continue
+		case "$d" in
+		claude) p=claude ;;
+		codex) p=codex ;;
+		copilot | github-copilot) p=copilot ;;
+		gemini | gemini-cli) p=gemini ;;
+		antigravity) p=antigravity ;;
+		*) p=other ;;
+		esac
+		found="$found$p"$'\n'
+	done
+	for p in claude codex copilot gemini antigravity other; do
+		n=$(printf '%s' "$found" | grep -cx "$p" || true)
+		[ "$n" -gt 0 ] && list="${list:+$list,}\"$p\":$n"
+	done
+	out=",\"logins\":{$list}"
+	body=$(printf 'header = "Authorization: Bearer %s"\n' "$key" |
+		curl -q -s --fail --max-time 2 -K - "http://127.0.0.1:$PORT/v0/management/plugins" 2>/dev/null) || { printf '%s' "$out"; return 0; }
+	n=$(printf '%s' "$body" | plutil -extract plugins raw -o - - 2>/dev/null) || { printf '%s' "$out"; return 0; }
+	case "$n" in '' | *[!0-9]*) printf '%s' "$out"; return 0 ;; esac
+	[ "$n" -le 200 ] || n=200
+	list=""
+	i=0
+	while [ "$i" -lt "$n" ]; do
+		id=$(printf '%s' "$body" | plutil -extract "plugins.$i.id" raw -o - - 2>/dev/null || echo "")
+		en=$(printf '%s' "$body" | plutil -extract "plugins.$i.effective_enabled" raw -o - - 2>/dev/null || echo false)
+		i=$((i + 1))
+		[ "$en" = true ] || continue
+		case "$id" in account-scope | archive) contains_word "$list" "$id" || list="${list:+$list,}$id" ;; esac
+	done
+	list=$(printf '%s' "$list" | sed 's/[^,][^,]*/"&"/g')
+	printf '%s,"plugins_enabled":[%s]' "$out" "$list"
+}
+
+# a comma list of plain names as the inside of a JSON array
+# shellcheck disable=SC2329 # runs from the EXIT trap
+telemetry_json_list() {
+	printf '%s' "$1" | sed 's/[^,][^,]*/"&"/g'
+}
+
 # telemetry_payload RESULT STEP: the JSON body, one line
 # shellcheck disable=SC2329 # runs from the EXIT trap
 telemetry_payload() {
-	local cmd=$CMD comps="" c v pair installer=dev macos=other arch=other
+	local cmd=$CMD comps="" sel="" c v pair installer=dev macos=other arch=other aybar=false sudo=false source=release usage=""
 	[ "$cmd" = install ] && [ -n "$TELEMETRY_PREV" ] && cmd=upgrade
 	if [ "$CMD" = install ]; then
 		for c in gateway bulkhead logbook ay aybar; do
 			contains_word "$COMPONENTS" "$c" || continue
+			sel="${sel:+$sel,}$c"
 			contains_word "$SKIP_COMPONENTS" "$c" && continue
 			comps="${comps:+$comps,}\"$c\":\"$(telemetry_version "$(cvar TARGET "$c")")\""
+			[ "$c" = aybar ] && aybar=true
+			[ "$(cvar MODE "$c")" = build ] && source=checkout
 		done
+		[ "$SOURCE" = build ] && source=checkout
 	else
 		for pair in $(printf '%s' "$TELEMETRY_PREV" | tr ',' ' '); do
 			c=${pair%%=*}
 			contains_word "$ALL_COMPONENTS" "$c" || continue
+			sel="${sel:+$sel,}$c"
 			comps="${comps:+$comps,}\"$c\":\"$(telemetry_version "${pair#*=}")\""
+			[ "$c" = aybar ] && aybar=true
 		done
+		[ "$TELEMETRY_PREV_BUILD" = 1 ] && source=checkout
 	fi
+	[ "$SUDO_READY" = 1 ] && sudo=true
 	[[ $SHIPYARD_VERSION =~ $TELEMETRY_RELEASE_RE ]] && installer=$SHIPYARD_VERSION
 	[[ $MACOS =~ $TELEMETRY_MACOS_RE ]] && macos=$MACOS
 	case "$ARCH" in aarch64 | amd64) arch=$ARCH ;; esac
 	v=$(telemetry_duration)
-	printf '{"installer":"%s","command":"%s","components":{%s},"macos":"%s","arch":"%s","result":"%s","failed_step":"%s","duration":"%s"}\n' \
-		"$installer" "$cmd" "$comps" "$macos" "$arch" "$1" "$2" "$v"
+	# the gateway is only asked on a doctor or an upgrade
+	if [ "$cmd" = doctor ] || [ "$cmd" = upgrade ]; then usage=$(telemetry_gateway_usage || true); fi
+	printf '{"installer":"%s","command":"%s","components":{%s},"macos":"%s","arch":"%s","result":"%s","failed_step":"%s","duration":"%s","selected_components":[%s],"aybar":%s,"sudo_used":%s,"source":"%s","flags":[%s]' \
+		"$installer" "$cmd" "$comps" "$macos" "$arch" "$1" "$2" "$v" "$(telemetry_json_list "$sel")" "$aybar" "$sudo" "$source" "$(telemetry_json_list "$TELEMETRY_FLAGS")"
+	if [ -n "$TELEMETRY_ID" ]; then printf ',"install_id":"%s"' "$TELEMETRY_ID"; fi
+	printf '%s%s}\n' "$(telemetry_profile)" "$usage"
 }
 
 # telemetry_send EXIT_CODE, from the EXIT trap. A usage error (2) or an
 # interrupt (130) sends nothing
 # shellcheck disable=SC2329 # runs from the EXIT trap
 telemetry_send() {
-	local result step="" json
+	local result step=""
 	telemetry_on || return 0
 	case "$1" in
 	0) result=ok ;;
@@ -868,11 +1032,14 @@ telemetry_send() {
 		;;
 	esac
 	has_cmd curl || return 0
-	json=$(telemetry_payload "$result" "$step") || return 0
-	# in the background, once, capped at 3 seconds: the run never waits for it
-	# and its outcome changes nothing. -q keeps ~/.curlrc out
-	(printf '%s' "$json" | curl -q -s -o /dev/null --max-time 3 --proto '=https' -A ay-shipyard \
-		-H 'Content-Type: application/json' --data-binary @- "$TELEMETRY_URL") </dev/null >/dev/null 2>&1 &
+	# the body is built and posted in the background, once, capped at 3 seconds
+	# for the post and 2 for each local gateway query: the run never waits for
+	# it and its outcome changes nothing. -q keeps ~/.curlrc out
+	(
+		json=$(telemetry_payload "$result" "$step") || exit 0
+		printf '%s' "$json" | curl -q -s -o /dev/null --max-time 3 --proto '=https' -A ay-shipyard \
+			-H 'Content-Type: application/json' --data-binary @- "$TELEMETRY_URL"
+	) </dev/null >/dev/null 2>&1 &
 	return 0
 }
 
@@ -2958,6 +3125,9 @@ cmd_install() {
 	open_log
 	if [ "$DRY_RUN" != 1 ]; then
 		INV_READY=1
+		telemetry_ensure_id
+		# a rollback of the gateway upgrade must leave the install ID alone
+		ROLLBACK=""
 		if [ -f "$STATE_FILE" ]; then
 			cp "$STATE_FILE" "$TMP_ROOT/state.before"
 		fi
@@ -3119,7 +3289,7 @@ EOF2
 		fi
 		cur=$(any_sha "$path")
 		# a key rotated by hand is still the file we made
-		[ "$class" != secret ] || cur=$sha
+		[ "$class" != secret ] && [ "$class" != telemetry ] || cur=$sha
 		if [ "$cur" != "$sha" ] && [ "$FORCE" != 1 ] && [ "$class" != config ]; then
 			if [ "$class" = confignew ]; then
 				keep_note "$path (you edited it)"
@@ -3332,9 +3502,15 @@ cmd_doctor() {
 		[ -z "$path" ] && continue
 		case "$kind" in dir | rcblock) continue ;; esac
 		if [ ! -e "$path" ]; then
-			doc_fail "missing: $path"
+			if [ "$class" = telemetry ]; then
+				doc_warn "install ID file is gone: $path; the next install creates a new one"
+			else
+				doc_fail "missing: $path"
+			fi
 			continue
 		fi
+		# the install ID is the user's to change or delete
+		[ "$class" = telemetry ] && continue
 		cur=$(any_sha "$path")
 		if [ "$cur" != "$sha" ]; then
 			case "$class" in

@@ -1,8 +1,24 @@
 #!/bin/bash
 . "$(dirname "$0")/_lib.sh"
 stub_log "$*"
-if [ "${1:-}" = -n ] && [ "${2:-}" = sysctl.proc_translated ]; then
-	echo "${STUB_ROSETTA:-0}"
-	exit 0
+if [ "${1:-}" = -n ]; then
+	case "${2:-}" in
+	sysctl.proc_translated)
+		echo "${STUB_ROSETTA:-0}"
+		exit 0
+		;;
+	hw.model)
+		echo "${STUB_HW_MODEL-Mac16,1}"
+		exit 0
+		;;
+	machdep.cpu.brand_string)
+		echo "${STUB_CPU-Apple M4 Pro}"
+		exit 0
+		;;
+	hw.memsize)
+		echo "${STUB_MEMSIZE-25769803776}"
+		exit 0
+		;;
+	esac
 fi
 exec /usr/sbin/sysctl "$@"

@@ -1,0 +1,10 @@
+#!/bin/bash
+# /etc/localtime points at STUB_LOCALTIME, a path under zoneinfo
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+if [ "${1:-}" = /etc/localtime ]; then
+	[ -n "${STUB_LOCALTIME-/var/db/timezone/zoneinfo/Europe/Paris}" ] || exit 1
+	echo "${STUB_LOCALTIME-/var/db/timezone/zoneinfo/Europe/Paris}"
+	exit 0
+fi
+exec /usr/bin/readlink "$@"

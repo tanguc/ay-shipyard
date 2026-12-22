@@ -5,7 +5,7 @@
 # release, so every component lists all of them, empty when release=none.
 manifest_version=1
 
-# anonymous install stats (README: Telemetry); empty sends nothing
+# install statistics (README: Telemetry); empty sends nothing
 telemetry.url=https://ay-telemetry.driftops.cloud/v1/install
 
 # ay-gateway

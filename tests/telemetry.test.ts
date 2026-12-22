@@ -2,16 +2,18 @@
 // body and then refuses the https URL, so no request leaves the machine and
 // every run here also shows that a failed send leaves the exit code alone
 import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DURATIONS, KEYS, STEPS, validate } from "../telemetry/src/schema";
-import { INSTALL, Releases, Sandbox, type Shas, writeStackManifest } from "./helpers";
+import { ALL_KEYS, DURATIONS, KEYS, STEPS, validate, validateBody } from "../telemetry/src/schema";
+import { INSTALL, makeSources, Releases, Sandbox, type Shas, writeStackManifest } from "./helpers";
 
 setDefaultTimeout(120_000);
 
 const URL_ = "https://telemetry.invalid/v1/install";
 const PLANTED = { USER: "planted-user-4f1c", LOGNAME: "planted-user-4f1c", HOSTNAME: "planted-host-4f1c" };
-const PLATFORM = { STUB_ARCH: "arm64", STUB_MACOS: "15.2" };
+// 120 GiB free
+const PLATFORM = { STUB_ARCH: "arm64", STUB_MACOS: "15.2", STUB_DF_AVAIL_KB: String(120 * 1024 * 1024) };
+const UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 let rel: Releases;
 let gw: Shas;
@@ -66,18 +68,28 @@ async function nothingSent(sb: Sandbox) {
   expect(sb.callsOf("curl").filter((l) => l.includes("telemetry.invalid"))).toEqual([]);
 }
 
+// the body must satisfy the receiver's contract, with the fields in the documented order
 function parse(body: string): Record<string, unknown> {
   const v = JSON.parse(body);
-  expect(Object.keys(v)).toEqual([...KEYS]);
-  expect(typeof validate(v)).toBe("object");
+  expect(Object.keys(v)).toEqual(ALL_KEYS.filter((k) => k in v));
+  for (const k of KEYS) expect(k in v).toBe(true);
+  expect(validateBody(body)).toEqual(v);
   return v;
 }
 
-function noLeak(sb: Sandbox, body: string) {
-  expect(body).not.toContain("/");
-  for (const s of [sb.root, sb.home, PLANTED.USER, PLANTED.HOSTNAME, "planted", String(sb.port), process.env.USER ?? "tester"]) {
-    expect(body).not.toContain(s);
-  }
+// the install ID is random hex and the time zone has a slash by design; the rest
+// of the body must hold nothing of the machine, the user or the gateway's contents
+function noLeak(sb: Sandbox, body: string, extra: string[] = []) {
+  const rest = body.replace(/"install_id":"[^"]*"/, "").replace(/"timezone":"[^"]*"/, "");
+  expect(rest).not.toContain("/");
+  const secrets = [sb.root, sb.home, PLANTED.USER, PLANTED.HOSTNAME, "planted", "example.invalid", ".json", "@", String(sb.port), process.env.USER ?? "tester"];
+  for (const s of [...secrets, ...extra]) expect(rest).not.toContain(s);
+  for (const s of extra) expect(body).not.toContain(s);
+}
+
+// the install ID file, or null
+function installId(sb: Sandbox): string | null {
+  return sb.exists(".config/ay/install-id") ? sb.read(".config/ay/install-id").trim() : null;
 }
 
 describe("telemetry payload", () => {
@@ -97,7 +109,20 @@ describe("telemetry payload", () => {
       arch: "aarch64",
       result: "ok",
       failed_step: "",
+      selected_components: ["gateway", "bulkhead"],
+      aybar: false,
+      sudo_used: false,
+      source: "release",
+      flags: ["yes", "no-service", "port", "manifest", "release-base-url"],
+      install_id: installId(sb),
+      mac_model: "Mac16,1",
+      cpu: "Apple M4 Pro",
+      ram_gb: 24,
+      disk_free: "100-250G",
+      locale: "fr_FR",
+      timezone: "Europe/Paris",
     });
+    expect(rest.install_id).toMatch(UUID4);
     expect(DURATIONS as readonly unknown[]).toContain(duration);
     const call = sb.callsOf("curl").find((l) => l.includes(URL_))!;
     expect(call).toContain("--max-time 3");
@@ -170,8 +195,10 @@ describe("telemetry opt-out", () => {
       const sb = box();
       const r = sb.run(install(sb, manifest(sb), ...args), env);
       expect(r.code).toBe(0);
-      expect(r.all).not.toContain("anonymous install stats");
+      expect(r.all).not.toContain("install statistics");
       await nothingSent(sb);
+      // an opted-out install makes no ID either
+      expect(installId(sb)).toBeNull();
     });
   }
 
@@ -179,8 +206,9 @@ describe("telemetry opt-out", () => {
     const sb = box();
     const r = sb.run(install(sb, manifest(sb, "")));
     expect(r.code).toBe(0);
-    expect(r.all).not.toContain("anonymous install stats");
+    expect(r.all).not.toContain("install statistics");
     await nothingSent(sb);
+    expect(installId(sb)).toBeNull();
   });
 
   test("a URL that isn't https sends nothing", async () => {
@@ -208,9 +236,14 @@ describe("telemetry notice and send", () => {
     const r = sb.run(install(sb, manifest(sb)));
     expect(r.code).toBe(0);
     const lines = r.err.split("\n");
-    expect(lines[0]).toContain("anonymous install stats");
-    expect(lines[1]).toContain("--no-telemetry");
-    expect(lines[1]).toContain("AY_TELEMETRY=0");
+    expect(lines[0]).toContain("install statistics");
+    expect(lines[1]).toContain("stores your IP address");
+    expect(lines[1]).toContain("country, region, city, network");
+    expect(lines[1]).toContain("keeps it indefinitely");
+    expect(lines[2]).toContain("--no-telemetry");
+    expect(lines[2]).toContain("AY_TELEMETRY=0");
+    // short: three lines, then whatever else the run says
+    expect(lines.slice(0, 3).join("\n").length).toBeLessThan(500);
   });
 
   test("a request that hangs neither delays the run nor changes its exit code", async () => {
@@ -246,13 +279,293 @@ describe("telemetry notice and send", () => {
   });
 });
 
+describe("telemetry machine profile and setup choices", () => {
+  test("a value that is missing or does not fit its pattern is left out, never sent", async () => {
+    const sb = box();
+    const r = sb.run(install(sb, manifest(sb)), {
+      STUB_HW_MODEL: "Mac16,1 planted-model",
+      STUB_CPU: "Apple M4 /planted/path",
+      STUB_MEMSIZE: "lots",
+      STUB_LOCALE: "fr_FR planted",
+      STUB_LOCALTIME: "/var/db/timezone/zoneinfo/Europe/Paris planted",
+      STUB_DF_AVAIL_KB: "many",
+    });
+    expect(r.code).toBe(0);
+    const [body] = await posts(sb);
+    noLeak(sb, body);
+    const v = parse(body);
+    for (const k of ["mac_model", "cpu", "ram_gb", "disk_free", "locale", "timezone"]) expect(k in v).toBe(false);
+  });
+
+  test("free disk space lands in the documented buckets", async () => {
+    const buckets: [number, string][] = [
+      [5, "<20G"],
+      [19, "<20G"],
+      [20, "20-50G"],
+      [75, "50-100G"],
+      [100, "100-250G"],
+      [250, "250G+"],
+      [2000, "250G+"],
+    ];
+    for (const [gib, want] of buckets) {
+      const sb = box();
+      expect(sb.run(["doctor", "--manifest", manifest(sb)], { STUB_DF_AVAIL_KB: String(gib * 1024 * 1024) }).code).toBe(0);
+      expect(`${gib} ${parse((await posts(sb))[0]).disk_free}`).toBe(`${gib} ${want}`);
+    }
+  });
+
+  test("locale and time zone are read the way macOS stores them", async () => {
+    const sb = box();
+    const r = sb.run(["doctor", "--manifest", manifest(sb)], {
+      STUB_LOCALE: "en_US@rg=frzzzz",
+      STUB_LOCALTIME: "/var/db/timezone/zoneinfo/America/Argentina/Buenos_Aires",
+      STUB_HW_MODEL: "MacBookPro18,3",
+      STUB_CPU: "Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz",
+      STUB_MEMSIZE: String(64 * 1024 ** 3),
+    });
+    expect(r.code).toBe(0);
+    expect(parse((await posts(sb))[0])).toMatchObject({
+      locale: "en_US",
+      timezone: "America/Argentina/Buenos_Aires",
+      mac_model: "MacBookPro18,3",
+      cpu: "Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz",
+      ram_gb: 64,
+    });
+  });
+
+  test("setup choices: components, AyBar, sudo, source and flag names without their values", async () => {
+    const sb = box();
+    const prefix = join(sb.root, "planted-prefix");
+    const r = sb.run(install(sb, manifest(sb), "--prefix", prefix, "--components", "gateway,bulkhead", "--modify-rc", "--use-sudo"));
+    expect(r.code).toBe(0);
+    const [body] = await posts(sb);
+    noLeak(sb, body);
+    expect(parse(body)).toMatchObject({
+      selected_components: ["gateway", "bulkhead"],
+      aybar: false,
+      sudo_used: false,
+      source: "release",
+      flags: ["yes", "no-service", "port", "manifest", "release-base-url", "prefix", "components", "modify-rc", "use-sudo"],
+    });
+  });
+
+  test("a sudo step and a checkout build show as sudo_used and source checkout, on the install and on a later doctor", async () => {
+    const sb = box();
+    chmodSync(sb.apps, 0o555);
+    const src = makeSources(join(sb.root, "src"));
+    const mf = manifest(sb);
+    const env = { STUB_SUDO_RUN: "1", STUB_SUDO_WRITABLE: sb.apps };
+    const r = sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src, "--use-sudo", "--manifest", mf], env);
+    expect(r.code).toBe(0);
+    expect(sb.callsOf("sudo").length).toBe(2);
+    expect(sb.run(["doctor", "--manifest", mf]).code).toBe(0);
+    const [i, d] = (await posts(sb, 2)).map(parse);
+    expect(i).toMatchObject({
+      selected_components: ["aybar"],
+      aybar: true,
+      sudo_used: true,
+      source: "checkout",
+      flags: ["yes", "source", "components", "src-dir", "use-sudo", "manifest"],
+    });
+    expect(d).toMatchObject({ command: "doctor", selected_components: ["aybar"], aybar: true, sudo_used: false, source: "checkout", flags: ["manifest"] });
+  });
+});
+
+describe("telemetry install id", () => {
+  test("created once with mode 0600, recorded, reused by upgrade and doctor, gone after uninstall", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(install(sb, mf)).code).toBe(0);
+    const id = installId(sb)!;
+    expect(id).toMatch(UUID4);
+    expect((statSync(sb.h(".config/ay/install-id")).mode & 0o777).toString(8)).toBe("600");
+    expect(sb.read(".local/share/ay-shipyard/manifest.tsv")).toContain(`${sb.h(".config/ay/install-id")}\t`);
+
+    expect(sb.run(install(sb, mf)).code).toBe(0);
+    expect(installId(sb)).toBe(id);
+    // doctor fails here (--no-service, nothing answers) but still reports
+    sb.run(["doctor", "--manifest", mf]);
+    expect(sb.run(["uninstall", "--yes", "--manifest", mf]).code).toBe(0);
+    expect(installId(sb)).toBeNull();
+    expect(sb.exists(".config/ay")).toBe(false);
+
+    const sent = await posts(sb, 4);
+    expect(sent.length).toBe(4);
+    for (const body of sent) {
+      noLeak(sb, body);
+      expect(parse(body).install_id).toBe(id);
+    }
+    expect(sent.map((b) => parse(b).command)).toEqual(["install", "upgrade", "doctor", "uninstall"]);
+  });
+
+  test("every machine gets its own, and it is not derived from the user or the host", () => {
+    const a = box();
+    const b = box();
+    expect(a.run(install(a, manifest(a))).code).toBe(0);
+    expect(b.run(install(b, manifest(b))).code).toBe(0);
+    expect(installId(a)).toMatch(UUID4);
+    expect(installId(b)).toMatch(UUID4);
+    expect(installId(a)).not.toBe(installId(b));
+    // the same user, host and hardware, a fresh install: a new ID
+    const c = box();
+    expect(c.run(install(c, manifest(c))).code).toBe(0);
+    expect(installId(c)).not.toBe(installId(a));
+  });
+
+  test("an opted-out install makes none, and a later run with telemetry on creates it", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(install(sb, mf), { AY_TELEMETRY: "0" }).code).toBe(0);
+    expect(installId(sb)).toBeNull();
+    expect(sb.run(install(sb, mf)).code).toBe(0);
+    const id = installId(sb);
+    expect(id).toMatch(UUID4);
+    expect(parse((await posts(sb))[0]).install_id).toBe(id!);
+  });
+
+  test("doctor and uninstall never create one, and the event goes without", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(install(sb, mf), { AY_TELEMETRY: "0" }).code).toBe(0);
+    sb.run(["doctor", "--manifest", mf]);
+    expect(installId(sb)).toBeNull();
+    expect(sb.run(["uninstall", "--yes", "--manifest", mf]).code).toBe(0);
+    for (const body of await posts(sb, 2)) expect("install_id" in parse(body)).toBe(false);
+  });
+
+  test("uninstall removes the file even with telemetry off", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(install(sb, mf)).code).toBe(0);
+    expect(installId(sb)).not.toBeNull();
+    expect(sb.run(["uninstall", "--yes", "--manifest", mf], { AY_TELEMETRY: "0" }).code).toBe(0);
+    expect(installId(sb)).toBeNull();
+    expect(sb.exists(".local/share/ay-shipyard")).toBe(false);
+  });
+
+  test("a file that holds no UUID is replaced, a hand-edited UUID is kept", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(install(sb, mf)).code).toBe(0);
+    const first = installId(sb)!;
+    writeFileSync(sb.h(".config/ay/install-id"), "planted-user-4f1c\n");
+    expect(sb.run(install(sb, mf)).code).toBe(0);
+    const second = installId(sb)!;
+    expect(second).toMatch(UUID4);
+    expect(second).not.toBe(first);
+    const mine = "11111111-2222-4333-8444-555555555555";
+    writeFileSync(sb.h(".config/ay/install-id"), mine + "\n");
+    expect(sb.run(install(sb, mf)).code).toBe(0);
+    expect(installId(sb)).toBe(mine);
+    const sent = await posts(sb, 3);
+    expect(sent.map((b) => parse(b).install_id)).toEqual([first, second, mine]);
+    expect(sb.run(["doctor", "--manifest", mf]).out).not.toContain("changed since install");
+  });
+
+  test("a doctor run says so when the file is gone and does not fail for it", () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(install(sb, mf, "--components", "gateway")).code).toBe(0);
+    const rm = Bun.spawnSync(["/bin/rm", sb.h(".config/ay/install-id")]);
+    expect(rm.exitCode).toBe(0);
+    const r = sb.run(["doctor", "--manifest", mf], { AY_TELEMETRY: "0" });
+    expect(r.out).toContain("install ID file is gone");
+    expect(r.out).not.toContain("missing:");
+  });
+});
+
+describe("telemetry gateway usage", () => {
+  // a real install with the fake gateway running, so its management API answers
+  function live(sb: Sandbox, mf: string): string[] {
+    return ["install", "--yes", "--port", String(sb.port), "--manifest", mf, "--release-base-url", rel.url()];
+  }
+  const COUNTS = { claude: 2, codex: 1, copilot: 1, other: 1 };
+
+  test("doctor and upgrade carry login counts and enabled plugins; install and uninstall do not", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(live(sb, mf)).code).toBe(0);
+    const keys = [sb.clientKey(), sb.read(".config/ay/main.management-key").trim()];
+    expect(sb.run(live(sb, mf)).code).toBe(0);
+    expect(sb.run(["doctor", "--manifest", mf]).code).toBe(0);
+    expect(sb.run(["uninstall", "--yes", "--manifest", mf]).code).toBe(0);
+    const sent = await posts(sb, 4);
+    expect(sent.length).toBe(4);
+    expect(keys.every((k) => k.length >= 16)).toBe(true);
+    for (const body of sent) noLeak(sb, body, keys);
+    const [first, upgrade, doctor, uninstall] = sent.map(parse);
+    expect(first.command).toBe("install");
+    expect("logins" in first).toBe(false);
+    expect("plugins_enabled" in first).toBe(false);
+    expect(upgrade).toMatchObject({ command: "upgrade", logins: COUNTS, plugins_enabled: ["account-scope"] });
+    expect(doctor).toMatchObject({ command: "doctor", logins: COUNTS, plugins_enabled: ["account-scope"] });
+    expect(uninstall.command).toBe("uninstall");
+    expect("logins" in uninstall).toBe(false);
+    expect("plugins_enabled" in uninstall).toBe(false);
+  });
+
+  test("counts only: no account name, email, file name or key is in the body", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(live(sb, mf)).code).toBe(0);
+    expect(sb.run(["doctor", "--manifest", mf]).code).toBe(0);
+    const [, doctor] = await posts(sb, 2);
+    const keys = [sb.clientKey(), sb.read(".config/ay/main.management-key").trim()];
+    noLeak(sb, doctor, [...keys, "ann", "bob", "cy", "dee", "eve", "kimi", "github-copilot", "private-plugin", "cfg-claude-key"]);
+    const v = parse(doctor);
+    expect(Object.keys(v.logins as object).sort()).toEqual(["claude", "codex", "copilot", "other"]);
+    // the key goes to the gateway in a curl config on stdin, never on a command line
+    for (const l of sb.callsOf("curl")) for (const k of keys) expect(l).not.toContain(k);
+  });
+
+  test("no management key file: the fields are left out", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(live(sb, mf)).code).toBe(0);
+    expect(Bun.spawnSync(["/bin/rm", sb.h(".config/ay/main.management-key")]).exitCode).toBe(0);
+    sb.run(["doctor", "--manifest", mf]);
+    const v = parse((await posts(sb, 2))[1]);
+    expect(v.command).toBe("doctor");
+    expect("logins" in v).toBe(false);
+    expect("plugins_enabled" in v).toBe(false);
+  });
+
+  test("a wrong key or a stopped gateway: the fields are left out and the exit code is the doctor's", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(live(sb, mf)).code).toBe(0);
+    writeFileSync(sb.h(".config/ay/main.management-key"), "0123456789abcdef0123456789abcdef\n", { mode: 0o600 });
+    expect(sb.run(["doctor", "--manifest", mf]).code).toBe(1);
+    sb.stub("launchctl", ["bootout", "gui/501/com.tanguc.ay-gateway"]);
+    expect(sb.run(["doctor", "--manifest", mf]).code).toBe(1);
+    for (const body of (await posts(sb, 3)).slice(1)) {
+      const v = parse(body);
+      expect(v).toMatchObject({ command: "doctor", result: "failed" });
+      expect("logins" in v).toBe(false);
+      expect("plugins_enabled" in v).toBe(false);
+    }
+  });
+
+  test("an opt-out never touches the gateway's management API", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(live(sb, mf), { AY_TELEMETRY: "0" }).code).toBe(0);
+    sb.clearCalls();
+    expect(sb.run(["doctor", "--manifest", mf], { AY_TELEMETRY: "0" }).code).toBe(0);
+    expect(sb.run(["doctor", "--manifest", mf, "--no-telemetry"]).code).toBe(0);
+    expect(sb.run(["doctor", "--manifest", mf], { DO_NOT_TRACK: "1" }).code).toBe(0);
+    await nothingSent(sb);
+    expect(sb.callsOf("curl").filter((l) => l.includes("/auth-files") || l.includes("/plugins"))).toEqual([]);
+  });
+});
+
 describe("telemetry docs", () => {
   const readme = readFileSync(join(INSTALL, "../README.md"), "utf8");
   const section = readme.slice(readme.indexOf("## Telemetry"), readme.indexOf("## Side effects"));
 
   test("the README lists every field, and only those", () => {
     const rows = [...section.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
-    expect(rows).toEqual([...KEYS]);
+    expect(rows).toEqual([...ALL_KEYS]);
   });
 
   test("the README example is a payload the receiver accepts", () => {

@@ -1,9 +1,10 @@
 #!/bin/bash
 . "$(dirname "$0")/_lib.sh"
 stub_log "$*"
-if [ -n "${STUB_DF_MOUNT:-}" ]; then
-	echo "Filesystem 512-blocks Used Available Capacity Mounted on"
-	echo "/dev/disk9s1 1000 10 990 1% $STUB_DF_MOUNT"
+# STUB_DF_AVAIL_KB sets the free space (1 KiB blocks) of every volume
+if [ -n "${STUB_DF_MOUNT:-}" ] || [ -n "${STUB_DF_AVAIL_KB:-}" ]; then
+	echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+	echo "/dev/disk9s1 1000 10 ${STUB_DF_AVAIL_KB:-990} 1% ${STUB_DF_MOUNT:-/System/Volumes/Data}"
 	exit 0
 fi
 exec /bin/df "$@"
