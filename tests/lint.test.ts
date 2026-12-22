@@ -75,7 +75,11 @@ describe("script hygiene", () => {
   });
 
   test("tracked files carry no personal paths or addresses", () => {
-    const bad = [["/Us", "ers/"].join(""), ["@gm", "ail"].join(""), ["bao", "://"].join(""), ["sergen", "tanguc"].join("")];
+    // generic patterns here; personal names and hosts live in a file outside
+    // the repo, one per line, named by AY_SHIPYARD_DENYLIST
+    const bad = [["/Us", "ers/"].join(""), ["@gm", "ail"].join(""), ["bao", "://"].join("")];
+    const extra = process.env.AY_SHIPYARD_DENYLIST;
+    if (extra) bad.push(...readFileSync(extra, "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")));
     const walk = (d: string): string[] =>
       readdirSync(d).flatMap((e) => {
         if ([".git", ".cache", "node_modules"].includes(e)) return [];

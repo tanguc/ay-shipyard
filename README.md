@@ -161,6 +161,7 @@ Uninstall stops the agents, removes every file in the state manifest (newest fir
 ```sh
 bun test                                   # stubbed suite, about 3 minutes
 AY_SHIPYARD_E2E=1 bun test tests/e2e.test.ts
+AY_SHIPYARD_DENYLIST=~/.config/ay-shipyard/denylist bun test tests/lint.test.ts   # extra private patterns, one per line
 ```
 
 The suite is TypeScript under `bun test`. Every test runs `install.sh` with `/bin/bash` (3.2) as a subprocess, with `HOME` set to a fresh directory under `/tmp` and a PATH that starts with `tests/stubs/`. The stubs replace `launchctl`, `sudo`, `lsof`, `codesign`, `pgrep`, `go`, `tuist`, `xcodebuild`, `xcode-select`, `diskutil`, and on demand `id`, `uname`, `sw_vers`, `sysctl` and `df`; `curl` and `xattr` pass through to the real tools and log their calls. Every stub logs its arguments, and tests assert on that log: sudo never called, bootstrap after the plist exists, bootout before a plist is replaced. The `launchctl` stub keeps loaded jobs in the test's own directory and starts their programs, so a fake gateway (`tests/fake-gateway`, a small Go server built once into `tests/.cache`) really answers `/v1/models`. Release fixtures are real tarballs with a `checksums.txt`, served over `file://`. Many tests compare a snapshot of the whole temp HOME before and after.
