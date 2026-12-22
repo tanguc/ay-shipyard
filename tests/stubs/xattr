@@ -1,0 +1,4 @@
+#!/bin/bash
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+exec /usr/bin/xattr "$@"

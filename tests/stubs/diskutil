@@ -1,0 +1,12 @@
+#!/bin/bash
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+cat <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>VolumeUUID</key><string>${STUB_VOLUME_UUID:-11111111-2222-3333-4444-555555555555}</string>
+</dict>
+</plist>
+PLIST

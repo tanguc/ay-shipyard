@@ -1,0 +1,111 @@
+#!/bin/bash
+# fake launchctl: keeps loaded jobs in $STUB_STATE/launchd and runs their
+# ProgramArguments in the background like launchd would
+. "$(dirname "$0")/_lib.sh"
+state="${STUB_STATE:?}/launchd"
+mkdir -p "$state"
+
+label_of_target() {
+	printf '%s\n' "${1##*/}"
+}
+
+plist_sha() {
+	local p
+	p=$(cat "$state/$1.path" 2>/dev/null) || { echo none; return; }
+	if [ -f "$p" ]; then shasum -a 256 "$p" | cut -c1-12; else echo missing; fi
+}
+
+spawn() {
+	local label=$1 plist="$state/$1.plist" i=0 v args=() out err wd
+	[ "${STUB_LAUNCHCTL_SPAWN:-1}" = 1 ] || return 0
+	while v=$(plutil -extract "ProgramArguments.$i" raw -o - "$plist" 2>/dev/null); do
+		args+=("$v")
+		i=$((i + 1))
+	done
+	out=$(plutil -extract StandardOutPath raw -o - "$plist" 2>/dev/null || echo /dev/null)
+	err=$(plutil -extract StandardErrorPath raw -o - "$plist" 2>/dev/null || echo /dev/null)
+	wd=$(plutil -extract WorkingDirectory raw -o - "$plist" 2>/dev/null || echo /)
+	[ -d "$wd" ] || wd=/
+	(cd "$wd" && exec "${args[@]}" >>"$out" 2>>"$err" </dev/null) &
+	echo $! >"$state/$label.pid"
+}
+
+stop() {
+	local label=$1 pid i=0
+	pid=$(cat "$state/$label.pid" 2>/dev/null) || return 0
+	kill "$pid" 2>/dev/null
+	while kill -0 "$pid" 2>/dev/null && [ $i -lt 40 ]; do
+		sleep 0.05
+		i=$((i + 1))
+	done
+	kill -9 "$pid" 2>/dev/null
+	rm -f "$state/$label.pid"
+}
+
+cmd=${1:-}
+shift || true
+case "$cmd" in
+print)
+	label=$(label_of_target "$1")
+	stub_log "print $*"
+	if [ -f "$state/$label.plist" ]; then
+		echo "state = running"
+		exit 0
+	fi
+	echo "Could not find service \"$label\" in domain" >&2
+	exit 113
+	;;
+bootstrap)
+	plist=$2
+	label=$(plutil -extract Label raw -o - "$plist" 2>/dev/null)
+	stub_log "bootstrap $* label=$label plist_exists=$([ -f "$plist" ] && echo 1 || echo 0)"
+	if [ "${STUB_LAUNCHCTL_FAIL:-}" = bootstrap ]; then
+		echo "Bootstrap failed: 5: Input/output error" >&2
+		exit 5
+	fi
+	if [ -f "$state/$label.plist" ]; then
+		echo "Bootstrap failed: 37: Operation already in progress" >&2
+		exit 37
+	fi
+	cp "$plist" "$state/$label.plist"
+	echo "$plist" >"$state/$label.path"
+	spawn "$label"
+	;;
+bootout)
+	label=$(label_of_target "$1")
+	stub_log "bootout $* plist_sha=$(plist_sha "$label")"
+	if [ ! -f "$state/$label.plist" ]; then
+		echo "Boot-out failed: 3: No such process" >&2
+		exit 3
+	fi
+	stop "$label"
+	rm -f "$state/$label.plist" "$state/$label.path"
+	;;
+kickstart)
+	kill_first=0
+	if [ "${1:-}" = -k ]; then
+		kill_first=1
+		shift
+	fi
+	label=$(label_of_target "$1")
+	stub_log "kickstart $([ $kill_first = 1 ] && echo '-k ')$1"
+	[ -f "$state/$label.plist" ] || exit 113
+	if [ $kill_first = 1 ]; then
+		stop "$label"
+		spawn "$label"
+	elif [ ! -f "$state/$label.pid" ] || ! kill -0 "$(cat "$state/$label.pid")" 2>/dev/null; then
+		spawn "$label"
+	fi
+	;;
+list)
+	stub_log "list $*"
+	for f in "$state"/*.plist; do
+		[ -f "$f" ] || continue
+		printf -- '-\t0\t%s\n' "$(basename "$f" .plist)"
+	done
+	;;
+*)
+	stub_log "$cmd $*"
+	;;
+esac
+exit 0

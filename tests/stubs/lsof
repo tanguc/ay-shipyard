@@ -1,0 +1,8 @@
+#!/bin/bash
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+if [ -n "${STUB_LSOF_OUTPUT:-}" ]; then
+	printf '%s\n' "$STUB_LSOF_OUTPUT"
+	exit 0
+fi
+exit 1

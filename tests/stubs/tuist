@@ -1,0 +1,4 @@
+#!/bin/bash
+. "$(dirname "$0")/_lib.sh"
+printf 'tuist\t%s\t%s DEVELOPER_DIR=%s\n' "$(pwd)" "$*" "${DEVELOPER_DIR:-}" >>"${STUB_LOG:-/dev/null}"
+exit 0

@@ -1,0 +1,22 @@
+#!/bin/bash
+# real curl, plus an interrupted transfer for URLs matching STUB_CURL_FAIL_MATCH
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+if [ -n "${STUB_CURL_FAIL_MATCH:-}" ]; then
+	out="" url=""
+	prev=""
+	for a in "$@"; do
+		[ "$prev" = -o ] && out=$a
+		case "$a" in file://* | https://*) url=$a ;; esac
+		prev=$a
+	done
+	case "$url" in *"$STUB_CURL_FAIL_MATCH"*)
+		if [ -n "$out" ] && [ "${url#file://}" != "$url" ]; then
+			head -c 200 "${url#file://}" >"$out" 2>/dev/null
+		fi
+		echo "curl: (18) transfer closed with outstanding read data remaining" >&2
+		exit 18
+		;;
+	esac
+fi
+exec /usr/bin/curl "$@"

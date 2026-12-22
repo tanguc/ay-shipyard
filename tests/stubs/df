@@ -1,0 +1,9 @@
+#!/bin/bash
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+if [ -n "${STUB_DF_MOUNT:-}" ]; then
+	echo "Filesystem 512-blocks Used Available Capacity Mounted on"
+	echo "/dev/disk9s1 1000 10 990 1% $STUB_DF_MOUNT"
+	exit 0
+fi
+exec /bin/df "$@"

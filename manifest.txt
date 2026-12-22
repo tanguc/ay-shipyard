@@ -1,0 +1,42 @@
+# ay-shipyard component manifest: key=value, one per line, # starts a comment.
+# install.sh carries a copy of this file (embedded_manifest) so curl | bash needs
+# nothing else; tests check that both stay identical.
+manifest_version=1
+
+# ay-gateway: release assets exist for macOS
+gateway.version=0.2.0
+gateway.repo=https://github.com/tanguc/ay-gateway
+gateway.src_name=ay-gateway
+gateway.release_base=https://github.com/tanguc/ay-gateway/releases/download
+gateway.asset=ay-gateway_{version}_darwin_{arch}.tar.gz
+gateway.sha256.aarch64=8f2195ab328302f5685ef7bc7bbe752c1186516c04d7c76792566a88ca22eb01
+gateway.sha256.amd64=6b5ce9f0a9495c7a1cbe6b910258f5c9ed64b59e12ae0996205858401763dc31
+gateway.min_macos=12.0
+gateway.port=8317
+
+# ay-bulkhead: gateway plugin account-scope, built from source
+bulkhead.repo=https://github.com/tanguc/ay-bulkhead
+bulkhead.src_name=ay-bulkhead
+bulkhead.release=none
+bulkhead.min_macos=12.0
+
+# ay-logbook: gateway plugin archive plus writer, sender and usage tools
+logbook.repo=https://github.com/tanguc/ay-logbook
+logbook.src_name=ay-logbook
+logbook.release=none
+logbook.min_macos=12.0
+
+# AyBar menu bar app
+aybar.repo=https://github.com/tanguc/aybar
+aybar.src_name=aybar
+aybar.release=none
+aybar.bundle_id=com.tanguc.aybar
+aybar.min_macos=15.0
+
+# ay CLI, not published yet
+ay.src_name=ay
+ay.release=none
+ay.min_macos=12.0
+ay.claude_models.opus=claude-opus-5-5
+ay.claude_models.sonnet=claude-sonnet-5-5
+ay.claude_models.haiku=claude-haiku-5-5

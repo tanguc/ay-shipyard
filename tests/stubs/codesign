@@ -1,0 +1,11 @@
+#!/bin/bash
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+for a in "$@"; do
+	if [ "$a" = -v ] || [ "$a" = --verify ]; then
+		case "${*: -1}" in *"${STUB_CODESIGN_INVALID:-__none__}"*) exit 1 ;; esac
+		exit 0
+	fi
+done
+[ "${STUB_CODESIGN_FAIL:-0}" = 1 ] && exit 1
+exit 0

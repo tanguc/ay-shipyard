@@ -1,0 +1,8 @@
+#!/bin/bash
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+if [ "${STUB_XCODE_SELECT:-}" = none ]; then
+	echo "xcode-select: error: unable to get active developer directory" >&2
+	exit 2
+fi
+echo "${STUB_XCODE_SELECT:-/Applications/Xcode.app/Contents/Developer}"

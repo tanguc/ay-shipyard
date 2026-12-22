@@ -1,0 +1,8 @@
+#!/bin/bash
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+if [ "${1:-}" = -u ] && [ -n "${STUB_UID:-}" ]; then
+	echo "$STUB_UID"
+	exit 0
+fi
+exec /usr/bin/id "$@"

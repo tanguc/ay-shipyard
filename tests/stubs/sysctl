@@ -1,0 +1,8 @@
+#!/bin/bash
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+if [ "${1:-}" = -n ] && [ "${2:-}" = sysctl.proc_translated ]; then
+	echo "${STUB_ROSETTA:-0}"
+	exit 0
+fi
+exec /usr/sbin/sysctl "$@"

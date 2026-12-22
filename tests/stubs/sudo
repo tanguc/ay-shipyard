@@ -1,0 +1,13 @@
+#!/bin/bash
+# fake sudo: never elevates. With STUB_SUDO_RUN=1 it runs the command after
+# making the dirs in STUB_SUDO_WRITABLE writable for the duration
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+[ "${1:-}" = -v ] && exit 0
+[ "${STUB_SUDO_RUN:-0}" = 1 ] || exit 0
+IFS=: read -r -a dirs <<<"${STUB_SUDO_WRITABLE:-}"
+for d in "${dirs[@]}"; do [ -n "$d" ] && chmod u+w "$d"; done
+"$@"
+rc=$?
+for d in "${dirs[@]}"; do [ -n "$d" ] && chmod a-w "$d"; done
+exit $rc

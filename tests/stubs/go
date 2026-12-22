@@ -1,0 +1,40 @@
+#!/bin/bash
+# fake go toolchain: "builds" deterministic outputs so installs are idempotent
+. "$(dirname "$0")/_lib.sh"
+printf 'go\t%s\t%s\n' "$(pwd)" "$*" >>"${STUB_LOG:-/dev/null}"
+case "${1:-}" in
+env)
+	[ "${2:-}" = GOVERSION ] && echo "${STUB_GO_VERSION:-go1.27.4}"
+	exit 0
+	;;
+version)
+	echo "go version ${STUB_GO_VERSION:-go1.27.4} darwin/arm64"
+	exit 0
+	;;
+build) ;;
+*) exit 0 ;;
+esac
+if [ -n "${STUB_GO_FAIL_MATCH:-}" ]; then
+	case "$(pwd) $*" in *"$STUB_GO_FAIL_MATCH"*)
+		echo "fake build failure" >&2
+		exit 1
+		;;
+	esac
+fi
+out="" prev="" shared=0 pkg=""
+for a in "$@"; do
+	[ "$prev" = -o ] && out=$a
+	[ "$a" = -buildmode=c-shared ] && shared=1
+	case "$a" in ./* | .) pkg=$a ;; esac
+	prev=$a
+done
+[ -n "$out" ] || exit 0
+name=$(basename "$(pwd)")
+if [ $shared = 1 ]; then
+	printf 'fake dylib %s %s %s\n' "$name" "$pkg" "${STUB_BUILD_TAG:-1}" >"$out"
+elif [ "$pkg" = ./cmd/server ] && [ -n "${STUB_FAKE_GATEWAY:-}" ]; then
+	cp "$STUB_FAKE_GATEWAY" "$out"
+else
+	printf '#!/bin/sh\necho "%s %s fake %s"\n' "$name" "$pkg" "${STUB_BUILD_TAG:-1}" >"$out"
+	chmod +x "$out"
+fi

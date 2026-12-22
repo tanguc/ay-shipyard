@@ -1,0 +1,9 @@
+{
+  "name": "ay-shipyard-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "lint": "bash -n install.sh && shellcheck -s bash install.sh"
+  }
+}

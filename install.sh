@@ -1,0 +1,2463 @@
+#!/bin/bash
+# ay-shipyard: installs AyStack (ay-gateway and friends) for one macOS user.
+#
+#   curl -fsSL <url>/install.sh | bash -s -- [command] [options]
+#
+# The whole file is one brace group: bash parses it completely before running
+# anything, so a truncated download is a syntax error and changes nothing.
+{
+set -eu
+set -o pipefail
+
+SHIPYARD_VERSION=0.1.0
+
+embedded_manifest() {
+	cat <<'AY_SHIPYARD_MANIFEST'
+# ay-shipyard component manifest: key=value, one per line, # starts a comment.
+# install.sh carries a copy of this file (embedded_manifest) so curl | bash needs
+# nothing else; tests check that both stay identical.
+manifest_version=1
+
+# ay-gateway: release assets exist for macOS
+gateway.version=0.2.0
+gateway.repo=https://github.com/tanguc/ay-gateway
+gateway.src_name=ay-gateway
+gateway.release_base=https://github.com/tanguc/ay-gateway/releases/download
+gateway.asset=ay-gateway_{version}_darwin_{arch}.tar.gz
+gateway.sha256.aarch64=8f2195ab328302f5685ef7bc7bbe752c1186516c04d7c76792566a88ca22eb01
+gateway.sha256.amd64=6b5ce9f0a9495c7a1cbe6b910258f5c9ed64b59e12ae0996205858401763dc31
+gateway.min_macos=12.0
+gateway.port=8317
+
+# ay-bulkhead: gateway plugin account-scope, built from source
+bulkhead.repo=https://github.com/tanguc/ay-bulkhead
+bulkhead.src_name=ay-bulkhead
+bulkhead.release=none
+bulkhead.min_macos=12.0
+
+# ay-logbook: gateway plugin archive plus writer, sender and usage tools
+logbook.repo=https://github.com/tanguc/ay-logbook
+logbook.src_name=ay-logbook
+logbook.release=none
+logbook.min_macos=12.0
+
+# AyBar menu bar app
+aybar.repo=https://github.com/tanguc/aybar
+aybar.src_name=aybar
+aybar.release=none
+aybar.bundle_id=com.tanguc.aybar
+aybar.min_macos=15.0
+
+# ay CLI, not published yet
+ay.src_name=ay
+ay.release=none
+ay.min_macos=12.0
+ay.claude_models.opus=claude-opus-5-5
+ay.claude_models.sonnet=claude-sonnet-5-5
+ay.claude_models.haiku=claude-haiku-5-5
+AY_SHIPYARD_MANIFEST
+}
+
+usage() {
+	cat <<'EOF'
+usage: install.sh [install|uninstall|status|doctor] [options]
+
+  --components LIST      gateway,bulkhead,logbook,aybar,ay (default gateway,bulkhead,ay)
+  --source release|build release: ay-gateway from its GitHub release, the rest built
+                         from source. build: everything built from source
+  --src-dir DIR          parent of local checkouts (DIR/ay-gateway, DIR/ay-bulkhead, ...)
+  --src NAME=PATH        checkout for one component, e.g. --src aybar=~/code/aybar
+  --release-base-url URL where release assets live (https:// or file://)
+  --manifest FILE        component manifest to use instead of the built-in one
+  --port N               gateway port (default 8317)
+  --prefix DIR           binaries in DIR/bin, plugins in DIR/share (default ~/.local)
+  --logbook-receiver H   user@IP of the ay-logbook receiver; without it logbook is
+                         installed but not configured
+  --dry-run              print every action, change nothing
+  --yes                  non-interactive; answers yes to confirmations
+  --modify-rc            add the PATH block to the shell rc file without asking
+  --no-service           do not write or load LaunchAgents
+  --adopt                take over an existing install not made by ay-shipyard
+                         (backs it up first; uninstall restores it)
+  --force                replace or remove files changed since ay-shipyard wrote them
+  --purge                uninstall also removes config, credentials and data
+  --use-sudo             allow sudo for a target outside your home that you cannot write
+  --allow-root           run as root (files in HOME would become root-owned)
+  -h, --help             this help
+EOF
+}
+
+# --- output and log ---------------------------------------------------------
+
+LOG_FILE=""
+LOG_OPEN=0
+LOG_BUF=""
+STEP="start"
+
+log_line() {
+	local line
+	line="$(date '+%Y-%m-%d %H:%M:%S') [$STEP] $*"
+	if [ "$LOG_OPEN" = 1 ]; then
+		printf '%s\n' "$line" >>"$LOG_FILE" 2>/dev/null || true
+	elif [ -n "$LOG_BUF" ]; then
+		printf '%s\n' "$line" >>"$LOG_BUF" 2>/dev/null || true
+	fi
+}
+
+say() {
+	printf '%s\n' "$*"
+	log_line "$*"
+}
+
+warn() {
+	printf 'warning: %s\n' "$*" >&2
+	log_line "warning: $*"
+}
+
+err() {
+	printf 'error: %s\n' "$*" >&2
+	log_line "error: $*"
+}
+
+die() {
+	err "$*"
+	exit 1
+}
+
+# refusal before anything changed
+refuse() {
+	err "$*"
+	exit 3
+}
+
+step() {
+	STEP=$1
+	log_line "begin"
+}
+
+dry() {
+	printf '[dry-run] %s\n' "$*"
+}
+
+# --- small helpers ----------------------------------------------------------
+
+has_cmd() {
+	command -v "$1" >/dev/null 2>&1
+}
+
+sha256_of() {
+	local out
+	if has_cmd shasum; then
+		out=$(shasum -a 256 "$1") || return 1
+	else
+		out=$(openssl dgst -sha256 -r "$1") || return 1
+	fi
+	printf '%s\n' "${out%% *}"
+}
+
+# hash of a directory tree: paths, file contents and symlink targets
+tree_sha() {
+	local dir=$1
+	(
+		cd "$dir" || exit 1
+		find . \( -type f -o -type l \) -print | LC_ALL=C sort | while IFS= read -r f; do
+			if [ -L "$f" ]; then
+				printf 'L %s %s\n' "$f" "$(readlink "$f")"
+			else
+				printf 'F %s %s\n' "$f" "$(sha256_of "$f")"
+			fi
+		done
+	) | shasum -a 256 | awk '{print $1}'
+}
+
+any_sha() {
+	if [ -d "$1" ] && [ ! -L "$1" ]; then
+		tree_sha "$1"
+	else
+		sha256_of "$1"
+	fi
+}
+
+# version_ge A B: true when A >= B, numeric dotted versions
+version_ge() {
+	local a=$1 b=$2 x y
+	while [ -n "$a" ] || [ -n "$b" ]; do
+		x=${a%%.*}
+		y=${b%%.*}
+		x=${x%%[!0-9]*}
+		y=${y%%[!0-9]*}
+		[ -z "$x" ] && x=0
+		[ -z "$y" ] && y=0
+		if [ "$x" -gt "$y" ]; then return 0; fi
+		if [ "$x" -lt "$y" ]; then return 1; fi
+		case $a in *.*) a=${a#*.} ;; *) a="" ;; esac
+		case $b in *.*) b=${b#*.} ;; *) b="" ;; esac
+	done
+	return 0
+}
+
+contains_word() {
+	case ",$1," in *",$2,"*) return 0 ;; esac
+	return 1
+}
+
+# under_home PATH: PATH is HOME itself or inside it
+under_home() {
+	case "$1" in
+	"$HOME" | "$HOME"/*) return 0 ;;
+	esac
+	return 1
+}
+
+# first existing ancestor of a path (or the path itself)
+existing_ancestor() {
+	local p=$1
+	while [ ! -e "$p" ] && [ "$p" != "/" ]; do
+		p=$(dirname "$p")
+	done
+	printf '%s\n' "$p"
+}
+
+physical_path() {
+	local a rest
+	a=$(existing_ancestor "$1")
+	rest=${1#"$a"}
+	if [ -d "$a" ]; then
+		printf '%s%s\n' "$(cd -P "$a" && pwd -P)" "$rest"
+	else
+		printf '%s\n' "$1"
+	fi
+}
+
+mount_point_of() {
+	local a
+	a=$(existing_ancestor "$1")
+	df -P "$a" 2>/dev/null | awk 'NR==2 {print $NF}'
+}
+
+is_external() {
+	local phys mp
+	phys=$(physical_path "$1")
+	mp=$(mount_point_of "$1")
+	case "$phys" in /Volumes/*) return 0 ;; esac
+	case "$mp" in /Volumes/*) return 0 ;; esac
+	return 1
+}
+
+xml_escape() {
+	printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+ask_yes_no() {
+	# prompts go to the terminal, never to the piped script on stdin
+	local answer=""
+	if [ "$YES" = 1 ]; then
+		return 0
+	fi
+	if [ ! -t 1 ] || ! { : </dev/tty; } 2>/dev/null; then
+		return 1
+	fi
+	printf '%s [y/N] ' "$1" >/dev/tty
+	IFS= read -r answer </dev/tty || return 1
+	case "$answer" in y | Y | yes | YES) return 0 ;; esac
+	return 1
+}
+
+# --- component manifest -----------------------------------------------------
+
+MANIFEST_TEXT=""
+
+load_manifest() {
+	if [ -n "$OPT_MANIFEST" ]; then
+		[ -f "$OPT_MANIFEST" ] || refuse "manifest not found: $OPT_MANIFEST"
+		MANIFEST_TEXT=$(cat "$OPT_MANIFEST") || refuse "cannot read $OPT_MANIFEST"
+	else
+		MANIFEST_TEXT=$(embedded_manifest)
+	fi
+	[ "$(mf_get manifest_version)" = 1 ] || refuse "unsupported manifest (manifest_version must be 1)"
+}
+
+mf_get() {
+	printf '%s\n' "$MANIFEST_TEXT" | awk -v k="$1" '
+		/^[ \t]*#/ { next }
+		index($0, "=") == 0 { next }
+		{ key = substr($0, 1, index($0, "=") - 1); if (key == k) { v = substr($0, index($0, "=") + 1) } }
+		END { print v }'
+}
+
+# --- installer state --------------------------------------------------------
+# manifest.tsv, one line per thing the installer created or took over:
+#   kind path sha256 origin backup component class extra
+# kind: file dir app agent rcblock   origin: created adopted
+# empty fields are "-" because read collapses runs of tabs
+
+INV_READY=0
+INV_PENDING=""
+
+inv_get() {
+	[ -f "$INVENTORY" ] || return 1
+	awk -F'\t' -v p="$1" '$2 == p { line = $0 } END { if (line == "") exit 1; print line }' "$INVENTORY"
+}
+
+inv_field() {
+	# inv_field PATH N
+	local line
+	line=$(inv_get "$1") || return 1
+	printf '%s\n' "$line" | awk -F'\t' -v n="$2" '{ print $n }'
+}
+
+inv_put() {
+	local line tmp
+	line=$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$1" "$2" "${3:--}" "${4:--}" "${5:--}" "${6:--}" "${7:--}" "${8:--}")
+	if [ "$INV_READY" != 1 ]; then
+		INV_PENDING="${INV_PENDING}${line}
+"
+		return 0
+	fi
+	tmp="$INVENTORY.tmp.$$"
+	{
+		if [ -f "$INVENTORY" ]; then
+			awk -F'\t' -v p="$2" '$2 != p' "$INVENTORY"
+		fi
+		printf '%s\n' "$line"
+	} >"$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$INVENTORY"
+}
+
+inv_del() {
+	local tmp
+	[ -f "$INVENTORY" ] || return 0
+	tmp="$INVENTORY.tmp.$$"
+	awk -F'\t' -v p="$1" '$2 != p' "$INVENTORY" >"$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$INVENTORY"
+}
+
+inv_flush_pending() {
+	local kind path sha origin backup comp class extra
+	INV_READY=1
+	[ -n "$INV_PENDING" ] || return 0
+	printf '%s' "$INV_PENDING" | while IFS=$'\t' read -r kind path sha origin backup comp class extra; do
+		inv_put "$kind" "$path" "$sha" "$origin" "$backup" "$comp" "$class" "$extra"
+	done
+	INV_PENDING=""
+}
+
+state_get() {
+	[ -f "$STATE_FILE" ] || return 0
+	awk -v k="$1" 'index($0, "=") > 0 { key = substr($0, 1, index($0, "=") - 1); if (key == k) v = substr($0, index($0, "=") + 1) } END { print v }' "$STATE_FILE"
+}
+
+state_set() {
+	local tmp
+	[ "$DRY_RUN" = 1 ] && return 0
+	[ "$(state_get "$1")" = "$2" ] && [ -f "$STATE_FILE" ] && grep -q "^$1=" "$STATE_FILE" && return 0
+	tmp="$STATE_FILE.tmp.$$"
+	# keeps the order of keys so a rerun with nothing new leaves the file as it was
+	if [ -f "$STATE_FILE" ]; then
+		awk -v k="$1" -v v="$2" '
+			index($0, "=") > 0 && substr($0, 1, index($0, "=") - 1) == k { if (!done) print k "=" v; done = 1; next }
+			{ print }
+			END { if (!done) print k "=" v }' "$STATE_FILE" >"$tmp"
+	else
+		printf '%s=%s\n' "$1" "$2" >"$tmp"
+	fi
+	chmod 600 "$tmp" && mv -f "$tmp" "$STATE_FILE"
+}
+
+# --- options ----------------------------------------------------------------
+
+CMD=install
+OPT_COMPONENTS=""
+SOURCE=release
+SRC_DIR=""
+SRC_OVERRIDES=""
+RELEASE_BASE_URL=""
+OPT_MANIFEST=""
+OPT_PORT=""
+OPT_PREFIX=""
+LOGBOOK_RECEIVER=""
+DRY_RUN=0
+YES=0
+MODIFY_RC=0
+NO_SERVICE=0
+ADOPT=0
+FORCE=0
+PURGE=0
+USE_SUDO=0
+ALLOW_ROOT=0
+
+need_arg() {
+	if [ "$2" -lt 2 ]; then
+		printf 'error: %s needs a value\n' "$1" >&2
+		exit 2
+	fi
+}
+
+parse_args() {
+	local saw_cmd=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		install | uninstall | status | doctor)
+			if [ "$saw_cmd" = 1 ]; then
+				printf 'error: more than one command\n' >&2
+				exit 2
+			fi
+			CMD=$1
+			saw_cmd=1
+			;;
+		--components) need_arg "$1" $#; OPT_COMPONENTS=$2; shift ;;
+		--components=*) OPT_COMPONENTS=${1#*=} ;;
+		--source) need_arg "$1" $#; SOURCE=$2; shift ;;
+		--source=*) SOURCE=${1#*=} ;;
+		--src-dir) need_arg "$1" $#; SRC_DIR=$2; shift ;;
+		--src-dir=*) SRC_DIR=${1#*=} ;;
+		--src) need_arg "$1" $#; SRC_OVERRIDES="${SRC_OVERRIDES}$2
+"; shift ;;
+		--release-base-url) need_arg "$1" $#; RELEASE_BASE_URL=$2; shift ;;
+		--release-base-url=*) RELEASE_BASE_URL=${1#*=} ;;
+		--manifest) need_arg "$1" $#; OPT_MANIFEST=$2; shift ;;
+		--port) need_arg "$1" $#; OPT_PORT=$2; shift ;;
+		--port=*) OPT_PORT=${1#*=} ;;
+		--prefix) need_arg "$1" $#; OPT_PREFIX=$2; shift ;;
+		--prefix=*) OPT_PREFIX=${1#*=} ;;
+		--logbook-receiver) need_arg "$1" $#; LOGBOOK_RECEIVER=$2; shift ;;
+		--dry-run) DRY_RUN=1 ;;
+		--yes | -y) YES=1 ;;
+		--modify-rc) MODIFY_RC=1 ;;
+		--no-service) NO_SERVICE=1 ;;
+		--adopt) ADOPT=1 ;;
+		--force) FORCE=1 ;;
+		--purge) PURGE=1 ;;
+		--use-sudo) USE_SUDO=1 ;;
+		--allow-root) ALLOW_ROOT=1 ;;
+		-h | --help) usage; exit 0 ;;
+		*)
+			printf 'error: unknown argument: %s\n' "$1" >&2
+			usage >&2
+			exit 2
+			;;
+		esac
+		shift
+	done
+	case "$SOURCE" in release | build) ;; *)
+		printf 'error: --source must be release or build\n' >&2
+		exit 2
+		;;
+	esac
+	if [ -n "$OPT_PORT" ]; then
+		case "$OPT_PORT" in '' | *[!0-9]*)
+			printf 'error: --port must be a number\n' >&2
+			exit 2
+			;;
+		esac
+		if [ "$OPT_PORT" -lt 1 ] || [ "$OPT_PORT" -gt 65535 ]; then
+			printf 'error: --port out of range\n' >&2
+			exit 2
+		fi
+	fi
+	if [ -n "$OPT_PREFIX" ]; then
+		case "$OPT_PREFIX" in /*) ;; *)
+			printf 'error: --prefix must be an absolute path\n' >&2
+			exit 2
+			;;
+		esac
+		OPT_PREFIX=${OPT_PREFIX%/}
+	fi
+	if [ -n "$LOGBOOK_RECEIVER" ]; then
+		case "$LOGBOOK_RECEIVER" in -* | *[[:space:]]* | *'"'* | *"'"*)
+			printf 'error: --logbook-receiver must look like user@192.0.2.10\n' >&2
+			exit 2
+			;;
+		esac
+	fi
+	if [ "$PURGE" = 1 ] && [ "$CMD" != uninstall ]; then
+		printf 'error: --purge only applies to uninstall\n' >&2
+		exit 2
+	fi
+	return 0
+}
+
+ALL_COMPONENTS="gateway,bulkhead,logbook,aybar,ay"
+DEFAULT_COMPONENTS="gateway,bulkhead,ay"
+COMPONENTS=""
+
+resolve_components() {
+	local list=${OPT_COMPONENTS:-$DEFAULT_COMPONENTS} c out="" IFS=,
+	for c in $list; do
+		[ -z "$c" ] && continue
+		if ! contains_word "$ALL_COMPONENTS" "$c"; then
+			printf 'error: unknown component: %s (known: %s)\n' "$c" "$ALL_COMPONENTS" >&2
+			exit 2
+		fi
+	done
+	# fixed order: the gateway first, plugins next, apps last
+	for c in gateway bulkhead logbook ay aybar; do
+		if contains_word "$list" "$c"; then
+			out="${out:+$out,}$c"
+		fi
+	done
+	COMPONENTS=$out
+}
+
+# --- runtime setup ----------------------------------------------------------
+
+TMP_ROOT=""
+CLEANUP_PATHS=""
+UID_NUM=""
+ARCH=""
+GOARCH=""
+MACOS=""
+
+# shellcheck disable=SC2329 # runs from the EXIT trap
+on_exit() {
+	local code=$? p
+	trap - EXIT
+	case "$code" in
+	0 | 2 | 3 | 130) ;;
+	*)
+		printf 'error: stopped during step: %s\n' "$STEP" >&2
+		log_line "stopped (exit $code)"
+		if [ "$LOG_OPEN" = 1 ] && [ "$CMD" = install ]; then
+			printf 'log: %s\n' "$LOG_FILE" >&2
+			printf 'what was installed so far is listed in %s; "install.sh uninstall" removes it\n' "$INVENTORY" >&2
+		fi
+		;;
+	esac
+	if [ -n "$CLEANUP_PATHS" ]; then
+		printf '%s' "$CLEANUP_PATHS" | while IFS= read -r p; do
+			[ -n "$p" ] && rm -rf "$p" 2>/dev/null
+		done
+	fi
+	if [ -n "$TMP_ROOT" ] && [ -d "$TMP_ROOT" ]; then
+		rm -rf "$TMP_ROOT"
+	fi
+	exit "$code"
+}
+
+add_cleanup() {
+	CLEANUP_PATHS="${CLEANUP_PATHS}$1
+"
+}
+
+init_paths() {
+	[ -n "${HOME:-}" ] || refuse "HOME is not set"
+	case "$HOME" in /*) ;; *) refuse "HOME must be an absolute path" ;; esac
+	case "$HOME" in *$'\t'* | *$'\n'*) refuse "HOME contains a tab or newline" ;; esac
+	HOME=${HOME%/}
+	[ -d "$HOME" ] || refuse "HOME does not exist: $HOME"
+
+	STATE_DIR="$HOME/.local/share/ay-shipyard"
+	INVENTORY="$STATE_DIR/manifest.tsv"
+	STATE_FILE="$STATE_DIR/state"
+	BACKUP_DIR="$STATE_DIR/backups"
+	LOG_DIR="$HOME/Library/Logs/ay-shipyard"
+	LOG_FILE="$LOG_DIR/install.log"
+
+	local recorded_prefix
+	recorded_prefix=$(state_get prefix)
+	PREFIX=${OPT_PREFIX:-${recorded_prefix:-$HOME/.local}}
+	if [ -n "$recorded_prefix" ] && [ "$PREFIX" != "$recorded_prefix" ] && [ "$CMD" = install ]; then
+		refuse "ay-shipyard already installed into $recorded_prefix; uninstall first to change --prefix"
+	fi
+	BIN_DIR="$PREFIX/bin"
+	PLUGINS_DIR="$PREFIX/share/ay-gateway/plugins"
+
+	GW_CONFIG_DIR="$HOME/.config/ay-gateway"
+	GW_CONFIG="$GW_CONFIG_DIR/config.yaml"
+	AUTH_DIR="$HOME/.ay-gateway"
+	GW_LOG_DIR="$HOME/Library/Logs/ay-gateway"
+	AY_CONFIG_DIR="$HOME/.config/ay"
+	AY_CONFIG="$AY_CONFIG_DIR/config.yaml"
+	LB_CONFIG_DIR="$HOME/.config/llm-archive"
+	LB_CONFIG="$LB_CONFIG_DIR/archive.yaml"
+	LB_DATA="$HOME/.local/share/llm-archive"
+	LB_LOG_DIR="$HOME/Library/Logs/ay-logbook"
+	AGENTS_DIR="$HOME/Library/LaunchAgents"
+	APPS_DIR=${AY_SHIPYARD_APPLICATIONS_DIR:-/Applications}
+	USER_APPS_DIR="$HOME/Applications"
+
+	# the label prefix exists so a real launchd test can use a throwaway label
+	LABEL_PREFIX=${AY_SHIPYARD_LABEL_PREFIX:-local.}
+	GW_LABEL="${LABEL_PREFIX}ay-gateway"
+	LB_WRITER_LABEL="${LABEL_PREFIX}ay-logbook-writer"
+	LB_SENDER_LABEL="${LABEL_PREFIX}ay-logbook-sender"
+
+	local recorded_port
+	recorded_port=$(state_get port)
+	PORT=${OPT_PORT:-${recorded_port:-$(mf_get gateway.port)}}
+	[ -n "$PORT" ] || PORT=8317
+}
+
+init_runtime() {
+	if [ -z "${BASH_VERSION:-}" ]; then
+		printf 'error: run this script with bash\n' >&2
+		exit 2
+	fi
+	if [ "$(uname -s)" != Darwin ]; then
+		printf 'error: ay-shipyard supports macOS only\n' >&2
+		exit 2
+	fi
+	UID_NUM=$(id -u)
+	if [ "$UID_NUM" = 0 ] && [ "$ALLOW_ROOT" != 1 ]; then
+		printf 'error: refusing to run as root: the files in your home would become owned by root.\n' >&2
+		printf 'Run it as your own user (no sudo). It asks for --use-sudo itself when a step needs it.\n' >&2
+		printf 'Pass --allow-root only if you really install for the root account.\n' >&2
+		exit 3
+	fi
+	TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ay-shipyard.XXXXXX") || {
+		printf 'error: cannot create a temporary directory\n' >&2
+		exit 1
+	}
+	LOG_BUF="$TMP_ROOT/log.buf"
+	: >"$LOG_BUF"
+	trap on_exit EXIT
+	trap 'exit 130' INT TERM
+}
+
+detect_platform() {
+	local m translated
+	m=$(uname -m)
+	MACOS=$(sw_vers -productVersion 2>/dev/null || echo 0)
+	case "$m" in
+	arm64) ARCH=aarch64; GOARCH=arm64 ;;
+	x86_64)
+		translated=$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)
+		if [ "$translated" = 1 ]; then
+			warn "this shell runs under Rosetta; installing the native arm64 build"
+			ARCH=aarch64
+			GOARCH=arm64
+		else
+			ARCH=amd64
+			GOARCH=amd64
+		fi
+		;;
+	*) refuse "unsupported CPU: $m" ;;
+	esac
+}
+
+open_log() {
+	[ "$DRY_RUN" = 1 ] && return 0
+	ensure_dir "$STATE_DIR" 700 shipyard state
+	ensure_dir "$LOG_DIR" 755 shipyard log
+	inv_flush_pending
+	if [ -s "$LOG_BUF" ]; then
+		cat "$LOG_BUF" >>"$LOG_FILE"
+	fi
+	touch "$LOG_FILE"
+	chmod 600 "$LOG_FILE"
+	LOG_OPEN=1
+	log_line "ay-shipyard $SHIPYARD_VERSION $CMD (components: ${COMPONENTS:-none})"
+}
+
+# --- file operations --------------------------------------------------------
+
+CHANGES=0
+SUDO_READY=0
+
+parent_writable() {
+	local a
+	a=$(existing_ancestor "$(dirname "$1")")
+	[ -w "$a" ]
+}
+
+# sudo for one step outside HOME; never for anything under HOME
+sudo_step() {
+	local why=$1
+	shift
+	if [ "$USE_SUDO" != 1 ]; then
+		die "$why needs sudo; rerun with --use-sudo or pick a location you can write"
+	fi
+	say "sudo: $why"
+	if [ "$SUDO_READY" != 1 ]; then
+		sudo -v || die "sudo was refused"
+		SUDO_READY=1
+	fi
+	sudo "$@"
+}
+
+# ensure_dir DIR MODE COMPONENT CLASS: create missing levels, record each one
+ensure_dir() {
+	local dir=$1 mode=$2 comp=$3 class=$4 missing="" d
+	d=$dir
+	while [ ! -e "$d" ] && [ "$d" != "/" ]; do
+		missing="$d
+$missing"
+		d=$(dirname "$d")
+	done
+	[ -n "$missing" ] || return 0
+	while IFS= read -r d; do
+		[ -z "$d" ] && continue
+		if [ "$DRY_RUN" = 1 ]; then
+			dry "create directory $d"
+			continue
+		fi
+		if under_home "$d" || parent_writable "$d"; then
+			mkdir "$d" || die "cannot create $d"
+		else
+			sudo_step "creating $d" /bin/mkdir "$d" || die "cannot create $d"
+		fi
+		if [ "$d" = "$dir" ]; then
+			if under_home "$d" || [ -w "$d" ]; then
+				chmod "$mode" "$d"
+			fi
+			inv_put dir "$d" - created - "$comp" "$class" -
+		else
+			# intermediate levels are only ever removed when empty
+			inv_put dir "$d" - created - "$comp" parent -
+		fi
+		log_line "created directory $d"
+	done <<EOF
+$missing
+EOF
+	return 0
+}
+
+backup_path_for() {
+	# where the original of a taken-over file is kept
+	local p=$1 rel
+	if under_home "$p"; then
+		rel=${p#"$HOME"/}
+		printf '%s/adopted/home/%s\n' "$BACKUP_DIR" "$rel"
+	else
+		printf '%s/adopted/root%s\n' "$BACKUP_DIR" "$p"
+	fi
+}
+
+ROLLBACK=""
+
+# put_file SRC DST MODE COMPONENT CLASS [EXTRA]
+# atomic replace via a temp file in the target directory; records the result
+put_file() {
+	local src=$1 dst=$2 mode=$3 comp=$4 class=$5 extra=${6:--}
+	local new_sha cur_sha entry origin=created backup=- tmp prev
+	new_sha=$(any_sha "$src")
+	if [ -e "$dst" ] || [ -L "$dst" ]; then
+		cur_sha=$(any_sha "$dst")
+		if entry=$(inv_get "$dst"); then
+			origin=$(printf '%s' "$entry" | cut -f4)
+			backup=$(printf '%s' "$entry" | cut -f5)
+			if [ "$cur_sha" = "$new_sha" ]; then
+				if [ "$DRY_RUN" != 1 ]; then
+					inv_put file "$dst" "$new_sha" "$origin" "$backup" "$comp" "$class" "$extra"
+				fi
+				log_line "unchanged $dst"
+				return 1
+			fi
+			if [ "$DRY_RUN" = 1 ]; then
+				dry "replace $dst (previous version kept in $BACKUP_DIR/prev)"
+				CHANGES=$((CHANGES + 1))
+				return 0
+			fi
+			prev="$BACKUP_DIR/prev/$(basename "$dst")"
+			ensure_dir "$BACKUP_DIR/prev" 700 shipyard state
+			rm -rf "$prev"
+			cp -Rp "$dst" "$prev" || die "cannot back up $dst"
+			ROLLBACK="${ROLLBACK}${dst}|${prev}
+"
+		else
+			# not ours: preflight only lets this through with --adopt
+			if [ "$DRY_RUN" = 1 ]; then
+				dry "take over $dst (original backed up)"
+				CHANGES=$((CHANGES + 1))
+				return 0
+			fi
+			backup=$(backup_path_for "$dst")
+			mkdir -p "$(dirname "$backup")"
+			rm -rf "$backup"
+			cp -Rp "$dst" "$backup" || die "cannot back up $dst"
+			origin=adopted
+			say "backed up $dst to $backup"
+		fi
+	else
+		if [ "$DRY_RUN" = 1 ]; then
+			dry "install $dst"
+			CHANGES=$((CHANGES + 1))
+			return 0
+		fi
+		ROLLBACK="${ROLLBACK}${dst}|-
+"
+	fi
+	ensure_dir "$(dirname "$dst")" 755 "$comp" "$class"
+	tmp="$(dirname "$dst")/.ay-shipyard-tmp.$$.$(basename "$dst")"
+	if under_home "$dst" || parent_writable "$dst"; then
+		add_cleanup "$tmp"
+		rm -rf "$tmp"
+		if [ -d "$src" ]; then
+			ditto "$src" "$tmp" || die "cannot copy $src"
+		else
+			cp "$src" "$tmp" || die "cannot copy $src"
+		fi
+		chmod "$mode" "$tmp" || die "cannot chmod $tmp"
+		if [ -d "$dst" ] && [ ! -L "$dst" ]; then
+			rm -rf "$dst.ay-shipyard-old.$$"
+			mv "$dst" "$dst.ay-shipyard-old.$$" || die "cannot replace $dst"
+			mv "$tmp" "$dst" || die "cannot replace $dst"
+			rm -rf "$dst.ay-shipyard-old.$$"
+		else
+			mv -f "$tmp" "$dst" || die "cannot replace $dst"
+		fi
+	else
+		# shellcheck disable=SC2016
+		sudo_step "installing $dst" /bin/sh -c '
+			set -e
+			src=$1 dst=$2 mode=$3 tmp=$4
+			rm -rf "$tmp"
+			/usr/bin/ditto "$src" "$tmp"
+			chmod "$mode" "$tmp"
+			if [ -d "$dst" ] && [ ! -L "$dst" ]; then
+				mv "$dst" "$dst.ay-shipyard-old.$$"
+				mv "$tmp" "$dst"
+				rm -rf "$dst.ay-shipyard-old.$$"
+			else
+				mv -f "$tmp" "$dst"
+			fi' ay-shipyard-step "$src" "$dst" "$mode" "$tmp" || die "cannot install $dst"
+		extra=sudo
+	fi
+	inv_put file "$dst" "$new_sha" "$origin" "$backup" "$comp" "$class" "$extra"
+	CHANGES=$((CHANGES + 1))
+	say "installed $dst"
+	return 0
+}
+
+strip_quarantine() {
+	local p=$1
+	local listing=""
+	if [ -d "$p" ]; then
+		listing=$(xattr -r -l "$p" 2>/dev/null || true)
+	fi
+	if xattr -p com.apple.quarantine "$p" >/dev/null 2>&1 || grep -q com.apple.quarantine <<<"$listing"; then
+		xattr -r -d com.apple.quarantine "$p" 2>/dev/null || true
+		log_line "removed quarantine from $p"
+	fi
+	if xattr -p com.apple.quarantine "$p" >/dev/null 2>&1; then
+		die "cannot remove the quarantine flag from $p"
+	fi
+	return 0
+}
+
+adhoc_sign() {
+	codesign -s - --force "$1" >/dev/null 2>&1 || die "ad-hoc signing failed for $1"
+}
+
+# --- foreign install detection ----------------------------------------------
+
+CONFLICTS=""
+
+add_conflict() {
+	CONFLICTS="${CONFLICTS}  - $*
+"
+}
+
+our_header() {
+	local top
+	top=$(head -n 3 "$1" 2>/dev/null || true)
+	grep -q '^# written by ay-shipyard' <<<"$top"
+}
+
+agent_loaded() {
+	launchctl print "gui/$UID_NUM/$1" </dev/null >/dev/null 2>&1
+}
+
+plist_arg_after() {
+	# value after FLAG in a plist's ProgramArguments
+	local plist=$1 flag=$2 i=0 v prev=""
+	while :; do
+		v=$(plutil -extract "ProgramArguments.$i" raw -o - "$plist" 2>/dev/null || echo __ay_end__)
+		[ "$v" = __ay_end__ ] && return 1
+		if [ "$prev" = "$flag" ]; then
+			printf '%s\n' "$v"
+			return 0
+		fi
+		prev=$v
+		i=$((i + 1))
+	done
+}
+
+# check_target PATH WHAT: a file ay-shipyard would write
+check_target() {
+	local p=$1 what=$2 rec cur
+	if [ -e "$p" ] || [ -L "$p" ]; then
+		if rec=$(inv_field "$p" 3); then
+			cur=$(any_sha "$p")
+			if [ "$cur" != "$rec" ] && [ "$FORCE" != 1 ]; then
+				add_conflict "$p changed since ay-shipyard installed it ($what); --force replaces it (the current file is backed up)"
+			fi
+		elif [ "$ADOPT" != 1 ]; then
+			add_conflict "$p exists and was not installed by ay-shipyard ($what)"
+		fi
+	fi
+	if ! under_home "$p" && ! parent_writable "$p" && [ "$USE_SUDO" != 1 ]; then
+		add_conflict "$(existing_ancestor "$(dirname "$p")") is not writable by you ($what); pass --use-sudo to allow sudo for that step, or use a --prefix in your home"
+	fi
+	if under_home "$p" && ! parent_writable "$p"; then
+		add_conflict "$(existing_ancestor "$(dirname "$p")") is in your home but not writable; fix its permissions (sudo is never used inside HOME)"
+	fi
+}
+
+check_config_target() {
+	local p=$1 what=$2
+	if [ -e "$p" ] && ! inv_get "$p" >/dev/null && ! our_header "$p" && [ "$ADOPT" != 1 ]; then
+		add_conflict "$p exists and was not written by ay-shipyard ($what); --adopt keeps it as is and uses it"
+	fi
+	if ! parent_writable "$p"; then
+		add_conflict "$(existing_ancestor "$(dirname "$p")") is not writable ($what)"
+	fi
+}
+
+check_agent_target() {
+	local label=$1 plist="$AGENTS_DIR/$1.plist" cfg
+	[ "$NO_SERVICE" = 1 ] && return 0
+	check_target "$plist" "LaunchAgent $label"
+	if agent_loaded "$label" && ! inv_get "$plist" >/dev/null && [ ! -e "$plist" ]; then
+		add_conflict "launchd job $label is loaded but not from $plist; ay-shipyard will not replace it, even with --adopt"
+	fi
+	if [ "$ADOPT" = 1 ] && [ "$label" = "$GW_LABEL" ] && [ -f "$plist" ] && ! inv_get "$plist" >/dev/null; then
+		cfg=$(plist_arg_after "$plist" -config || plist_arg_after "$plist" --config || true)
+		cfg=${cfg/#\~/$HOME}
+		if [ -n "$cfg" ] && [ "$cfg" != "$GW_CONFIG" ]; then
+			add_conflict "$plist runs the gateway with $cfg, not $GW_CONFIG; --adopt would switch its config, so it stays refused (move the config first)"
+		fi
+	fi
+}
+
+check_homebrew() {
+	local f
+	for f in "$AGENTS_DIR"/homebrew.mxcl.*.plist; do
+		[ -f "$f" ] || continue
+		if grep -q -e 'ay-gateway' -e 'cliproxyapi' -e 'cli-proxy-api' "$f" 2>/dev/null; then
+			add_conflict "Homebrew service $(basename "$f" .plist | sed 's/^homebrew\.mxcl\.//') runs a gateway; stop it with 'brew services stop <name>' first"
+		fi
+	done
+}
+
+check_port() {
+	local out
+	[ "$NO_SERVICE" = 1 ] && return 0
+	# our own running gateway on the same port is not a conflict
+	if [ "$PORT" = "$(state_get port)" ] && inv_get "$AGENTS_DIR/$GW_LABEL.plist" >/dev/null && agent_loaded "$GW_LABEL"; then
+		return 0
+	fi
+	out=$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)
+	if [ -n "$out" ]; then
+		add_conflict "port $PORT is already in use:
+$(printf '%s\n' "$out" | sed 's/^/      /')
+    stop that process (for a Homebrew service: brew services list, then brew services stop <name>) or pick another --port"
+	fi
+}
+
+check_plugin_dir() {
+	# other files for the same plugin id would win the gateway's selection and it
+	# deletes the losers, so a stray copy has to be dealt with first
+	local id=$1 f
+	for f in "$PLUGINS_DIR/$id"*.dylib "$PLUGINS_DIR"/darwin/*/"$id"*.dylib; do
+		[ -e "$f" ] || continue
+		[ "$f" = "$PLUGINS_DIR/$id.dylib" ] && continue
+		if ! inv_get "$f" >/dev/null; then
+			add_conflict "$f is another copy of plugin $id; the gateway would pick between them and delete the other. Remove it first"
+		fi
+	done
+}
+
+# --- build helpers ----------------------------------------------------------
+
+src_for() {
+	local comp=$1 name line p
+	line=$(printf '%s' "$SRC_OVERRIDES" | awk -F= -v c="$comp" '$1 == c { v = substr($0, length(c) + 2) } END { print v }')
+	if [ -n "$line" ]; then
+		p=${line/#\~/$HOME}
+		printf '%s\n' "$p"
+		return 0
+	fi
+	if [ -n "$SRC_DIR" ]; then
+		name=$(mf_get "$comp.src_name")
+		p="${SRC_DIR/#\~/$HOME}/$name"
+		if [ -d "$p" ]; then
+			printf '%s\n' "$p"
+			return 0
+		fi
+	fi
+	return 1
+}
+
+go_mod_go_version() {
+	awk '$1 == "go" { print $2; exit }' "$1/go.mod"
+}
+
+gateway_pin_of() {
+	# version of github.com/tanguc/ay-gateway a plugin's go.mod requires
+	awk '
+		$1 == "require" && $2 == "github.com/tanguc/ay-gateway" { print $3; exit }
+		$1 == "github.com/tanguc/ay-gateway" { print $2; exit }' "$1/go.mod" | sed 's/^v//'
+}
+
+has_gateway_replace() {
+	local src=$1
+	grep -q '^replace .*github.com/tanguc/ay-gateway' "$src/go.mod" 2>/dev/null && return 0
+	grep -q 'github.com/tanguc/ay-gateway *=>' "$src/go.mod" 2>/dev/null && return 0
+	[ -f "$src/go.work" ] && return 0
+	return 1
+}
+
+git_version() {
+	local v
+	v=$(git -C "$1" describe --tags --always --dirty 2>/dev/null || true)
+	v=${v#v}
+	printf '%s\n' "${v:-unknown}"
+}
+
+git_base_tag() {
+	local v
+	v=$(git -C "$1" describe --tags --abbrev=0 2>/dev/null || true)
+	printf '%s\n' "${v#v}"
+}
+
+git_commit() {
+	git -C "$1" rev-parse --short HEAD 2>/dev/null || echo none
+}
+
+git_commit_date() {
+	git -C "$1" log -1 --format=%cI 2>/dev/null || echo unknown
+}
+
+developer_dir_env() {
+	# xcodebuild needs full Xcode; Command Line Tools are not enough
+	local p
+	p=$(xcode-select -p 2>/dev/null || true)
+	case "$p" in
+	*CommandLineTools* | "")
+		if [ -d /Applications/Xcode.app/Contents/Developer ]; then
+			printf 'DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer\n'
+			return 0
+		fi
+		return 1
+		;;
+	esac
+	printf 'DEVELOPER_DIR=%s\n' "$p"
+}
+
+# --- planning (read-only) ---------------------------------------------------
+
+PREFLIGHT_ERRORS=""
+INSTALLED_COMPONENTS=""
+GW_TARGET_VERSION=""
+GW_BASE_VERSION=""
+GW_SOURCE=""
+GW_FETCH=0
+SKIP_COMPONENTS=""
+AYBAR_DEST=""
+
+add_error() {
+	PREFLIGHT_ERRORS="${PREFLIGHT_ERRORS}  - $*
+"
+}
+
+comp_source() {
+	# release when the component has release assets and --source release
+	if [ "$SOURCE" = release ] && [ "$(mf_get "$1.release")" != none ]; then
+		echo release
+	else
+		echo build
+	fi
+}
+
+check_macos() {
+	local comp=$1 min
+	min=$(mf_get "$comp.min_macos")
+	[ -n "$min" ] || return 0
+	if ! version_ge "$MACOS" "$min"; then
+		add_error "$comp needs macOS $min or later (this Mac runs $MACOS)"
+	fi
+}
+
+check_go() {
+	local comp=$1 src=$2 need have
+	if ! has_cmd go; then
+		add_error "$comp is built from source and needs Go (https://go.dev/dl or 'brew install go')"
+		return 1
+	fi
+	need=$(go_mod_go_version "$src")
+	have=$(go env GOVERSION 2>/dev/null | sed 's/^go//')
+	if [ -n "$need" ] && ! version_ge "$have" "$need"; then
+		add_error "$comp needs Go $need (from its go.mod), found ${have:-none}; ay-shipyard does not let Go download a toolchain on its own"
+		return 1
+	fi
+	if ! xcode-select -p >/dev/null 2>&1; then
+		add_error "$comp needs a C compiler for cgo: run 'xcode-select --install'"
+		return 1
+	fi
+	return 0
+}
+
+plan_gateway() {
+	local src cur_ver cur_src bin_rec bin_cur
+	GW_SOURCE=$(comp_source gateway)
+	check_macos gateway
+	if [ "$GW_SOURCE" = release ]; then
+		GW_TARGET_VERSION=$(mf_get gateway.version)
+		GW_BASE_VERSION=$GW_TARGET_VERSION
+		cur_ver=$(state_get gateway.version)
+		cur_src=$(state_get gateway.source)
+		bin_rec=$(inv_field "$BIN_DIR/ay-gateway" 3 || true)
+		bin_cur=""
+		[ -f "$BIN_DIR/ay-gateway" ] && bin_cur=$(sha256_of "$BIN_DIR/ay-gateway")
+		if [ "$cur_ver" = "$GW_TARGET_VERSION" ] && [ "$cur_src" = release ] && [ -n "$bin_rec" ] && [ "$bin_rec" = "$bin_cur" ]; then
+			GW_FETCH=0
+		else
+			GW_FETCH=1
+		fi
+		if [ -z "$(mf_get "gateway.sha256.$ARCH")" ] && [ -z "$RELEASE_BASE_URL" ]; then
+			add_error "the manifest pins no checksum for ay-gateway on $ARCH"
+		fi
+	else
+		if ! src=$(src_for gateway); then
+			add_error "gateway: no source checkout; pass --src-dir DIR (with DIR/$(mf_get gateway.src_name)) or --src gateway=PATH"
+			return 0
+		fi
+		[ -f "$src/go.mod" ] && [ -d "$src/cmd/server" ] || { add_error "gateway: $src is not an ay-gateway checkout"; return 0; }
+		check_go gateway "$src" || true
+		GW_TARGET_VERSION=$(git_version "$src")
+		GW_BASE_VERSION=$(git_base_tag "$src")
+		GW_FETCH=1
+	fi
+	check_target "$BIN_DIR/ay-gateway" "ay-gateway binary"
+	check_config_target "$GW_CONFIG" "gateway config"
+	check_agent_target "$GW_LABEL"
+	check_homebrew
+	check_port
+}
+
+gateway_base_for_plugins() {
+	if contains_word "$COMPONENTS" gateway; then
+		printf '%s\n' "$GW_BASE_VERSION"
+	else
+		state_get gateway.base_version
+	fi
+}
+
+check_plugin_pin() {
+	local comp=$1 src=$2 pin base
+	if ! contains_word "$COMPONENTS" gateway && [ -z "$(state_get gateway.version)" ]; then
+		add_error "$comp is a gateway plugin: install the gateway too (--components gateway,$comp)"
+		return 0
+	fi
+	if has_gateway_replace "$src"; then
+		add_error "$comp in $src builds against a local ay-gateway (replace directive or go.work), so its gateway version cannot be checked; remove it or build without ay-shipyard"
+		return 0
+	fi
+	pin=$(gateway_pin_of "$src")
+	base=$(gateway_base_for_plugins)
+	if [ -z "$pin" ]; then
+		add_error "$comp: $src/go.mod does not require github.com/tanguc/ay-gateway"
+	elif [ -z "$base" ]; then
+		add_error "$comp: cannot tell which ay-gateway version is installed (no release tag in the gateway checkout?)"
+	elif [ "$pin" != "$base" ]; then
+		add_error "$comp is pinned to ay-gateway $pin in its go.mod but the gateway is $base; plugins must be built against the gateway they run in. Check out a $comp release made for $base, or install gateway $pin"
+	fi
+}
+
+plan_go_component() {
+	# plan_go_component COMP CHECKFILE
+	local comp=$1 check=$2 src
+	check_macos "$comp"
+	if ! src=$(src_for "$comp"); then
+		add_error "$comp has no release assets and no source checkout; pass --src-dir DIR (with DIR/$(mf_get "$comp.src_name")) or --src $comp=PATH"
+		return 1
+	fi
+	if [ ! -e "$src/$check" ]; then
+		add_error "$comp: $src does not look like the $(mf_get "$comp.src_name") checkout (missing $check)"
+		return 1
+	fi
+	check_go "$comp" "$src" || true
+	return 0
+}
+
+plan_bulkhead() {
+	if plan_go_component bulkhead scope.go; then
+		check_plugin_pin bulkhead "$(src_for bulkhead)"
+	fi
+	check_target "$PLUGINS_DIR/account-scope.dylib" "account-scope plugin"
+	check_plugin_dir account-scope
+}
+
+plan_logbook() {
+	local b
+	if plan_go_component logbook cmd/archive-plugin; then
+		check_plugin_pin logbook "$(src_for logbook)"
+	fi
+	check_target "$PLUGINS_DIR/archive.dylib" "archive plugin"
+	check_plugin_dir archive
+	for b in archive-write archive-send archive-usage; do
+		check_target "$BIN_DIR/$b" "$b binary"
+	done
+	if [ -n "$LOGBOOK_RECEIVER" ] || [ -f "$LB_CONFIG" ]; then
+		check_config_target "$LB_CONFIG" "logbook settings"
+		check_agent_target "$LB_WRITER_LABEL"
+		check_agent_target "$LB_SENDER_LABEL"
+	fi
+	if [ -n "$LOGBOOK_RECEIVER" ] && is_external "$LB_DATA"; then
+		add_error "logbook: $LB_DATA is on an external volume; its spill and queue must be on the internal disk"
+	fi
+}
+
+plan_ay() {
+	plan_go_component ay cmd/ay || true
+	check_target "$BIN_DIR/ay" "ay binary"
+	check_config_target "$AY_CONFIG" "ay config"
+}
+
+plan_aybar() {
+	local src devdir dest
+	check_macos aybar
+	if ! src=$(src_for aybar); then
+		say "skipping AyBar: no source checkout (pass --src aybar=PATH); it has no release assets yet"
+		SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
+		return 0
+	fi
+	if ! has_cmd tuist || ! devdir=$(developer_dir_env) || ! has_cmd xcodebuild; then
+		say "skipping AyBar: building it needs Xcode and Tuist (brew install tuist)"
+		SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
+		return 0
+	fi
+	# keep a previous ay-shipyard install where it is
+	dest=""
+	local p
+	for p in "$APPS_DIR/AyBar.app" "$USER_APPS_DIR/AyBar.app"; do
+		if inv_get "$p" >/dev/null; then
+			dest=$p
+		fi
+	done
+	if [ -z "$dest" ]; then
+		if [ -w "$APPS_DIR" ]; then
+			dest="$APPS_DIR/AyBar.app"
+		elif [ "$USE_SUDO" = 1 ]; then
+			dest="$APPS_DIR/AyBar.app"
+		else
+			say "$APPS_DIR is not writable by you; AyBar goes to $USER_APPS_DIR instead (--use-sudo installs it in $APPS_DIR)"
+			dest="$USER_APPS_DIR/AyBar.app"
+			if [ -e "$APPS_DIR/AyBar.app" ]; then
+				warn "$APPS_DIR/AyBar.app also exists; Spotlight and Launchpad may show both"
+			fi
+		fi
+	fi
+	AYBAR_DEST=$dest
+	if [ -e "$dest" ]; then
+		if pgrep -x AyBar >/dev/null 2>&1; then
+			add_error "AyBar is running; quit it before ay-shipyard replaces $dest"
+		fi
+	fi
+	check_target "$dest" "AyBar.app"
+}
+
+plan_install() {
+	local c
+	PREFLIGHT_ERRORS=""
+	CONFLICTS=""
+	for c in gateway bulkhead logbook ay aybar; do
+		contains_word "$COMPONENTS" "$c" || continue
+		case $c in
+		gateway) plan_gateway ;;
+		bulkhead) plan_bulkhead ;;
+		logbook) plan_logbook ;;
+		ay) plan_ay ;;
+		aybar) plan_aybar ;;
+		esac
+	done
+	if is_external "$HOME"; then
+		warn "HOME is on an external volume; LaunchAgents may be denied access to it at login"
+	elif is_external "$BIN_DIR"; then
+		warn "$BIN_DIR is on an external volume; LaunchAgents may be denied access to it"
+	fi
+	if [ -n "$CONFLICTS" ]; then
+		add_error "existing files ay-shipyard will not touch:
+$CONFLICTS    nothing was changed. --adopt takes them over (after a backup), --force replaces files ay-shipyard wrote that were changed since"
+	fi
+	if [ -n "$PREFLIGHT_ERRORS" ]; then
+		printf 'error: cannot install:\n%s' "$PREFLIGHT_ERRORS" >&2
+		exit 3
+	fi
+	if [ -n "$(state_get gateway.version)" ]; then
+		GW_WAS_INSTALLED=1
+	fi
+	INSTALLED_COMPONENTS=$(state_get components)
+	for c in $(printf '%s' "$COMPONENTS" | tr ',' ' '); do
+		contains_word "$SKIP_COMPONENTS" "$c" && continue
+		contains_word "$INSTALLED_COMPONENTS" "$c" || INSTALLED_COMPONENTS="${INSTALLED_COMPONENTS:+$INSTALLED_COMPONENTS,}$c"
+	done
+}
+
+# --- fetch and build (into the temp dir only) -------------------------------
+
+STAGE=""
+
+download() {
+	local url=$1 out=$2
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "download $url"
+		return 0
+	fi
+	log_line "download $url"
+	rm -f "$out.part"
+	if ! curl -fsSL --proto '=https,file' --proto-redir '=https' --retry 2 -o "$out.part" "$url"; then
+		rm -f "$out.part"
+		die "download failed (interrupted or not found): $url"
+	fi
+	mv -f "$out.part" "$out"
+}
+
+fetch_gateway_release() {
+	local ver=$GW_TARGET_VERSION base asset dir expected actual pin bad
+	base=${RELEASE_BASE_URL:-$(mf_get gateway.release_base)}
+	base=${base%/}
+	asset=$(mf_get gateway.asset | sed -e "s/{version}/$ver/g" -e "s/{arch}/$ARCH/g")
+	dir="$STAGE/gateway"
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "download $base/v$ver/checksums.txt and $asset, verify SHA-256"
+		return 0
+	fi
+	mkdir -p "$dir/x"
+	download "$base/v$ver/checksums.txt" "$dir/checksums.txt"
+	download "$base/v$ver/$asset" "$dir/$asset"
+	expected=$(awk -v a="$asset" '$2 == a || $2 == "*" a { print $1; exit }' "$dir/checksums.txt")
+	[ -n "$expected" ] || die "checksums.txt has no entry for $asset"
+	actual=$(sha256_of "$dir/$asset")
+	if [ "$actual" != "$expected" ]; then
+		die "checksum mismatch for $asset: expected $expected, got $actual. Nothing was installed"
+	fi
+	pin=$(mf_get "gateway.sha256.$ARCH")
+	if [ -n "$pin" ] && [ "$pin" != "$actual" ]; then
+		die "checksum of $asset does not match the one pinned in the manifest ($pin). Nothing was installed"
+	fi
+	say "verified $asset (sha256 $actual)"
+	bad=$(tar -tzf "$dir/$asset" | awk '/^\// || /(^|\/)\.\.(\/|$)/ { print; exit }')
+	[ -z "$bad" ] || die "$asset contains an unsafe path: $bad"
+	tar -xzf "$dir/$asset" -C "$dir/x" ay-gateway || die "cannot unpack $asset"
+	[ -f "$dir/x/ay-gateway" ] || die "$asset has no ay-gateway binary"
+	check_macho "$dir/x/ay-gateway"
+	strip_quarantine "$dir/x/ay-gateway"
+	chmod 755 "$dir/x/ay-gateway"
+	GW_STAGED="$dir/x/ay-gateway"
+}
+
+check_macho() {
+	local info
+	info=$(file -b "$1" 2>/dev/null || true)
+	case "$info" in
+	*Mach-O*)
+		case "$info" in
+		*"$GOARCH"* | *universal*) ;;
+		*x86_64*) [ "$GOARCH" = amd64 ] || die "$1 is built for x86_64, this Mac needs $GOARCH" ;;
+		*) die "$1 is not built for $GOARCH ($info)" ;;
+		esac
+		;;
+	*) die "$1 is not a macOS executable ($info)" ;;
+	esac
+}
+
+go_build() {
+	# go_build COMP SRC OUT [go build args...]
+	local comp=$1 src=$2 out=$3
+	shift 3
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "build $comp in $src: go build $*"
+		return 0
+	fi
+	say "building $comp from $src"
+	log_line "go build $* (in $src)"
+	(cd "$src" && CGO_ENABLED=1 GOOS=darwin GOARCH="$GOARCH" go build -trimpath -o "$out" "$@") >>"$LOG_BUF.build" 2>&1 || {
+		tail -n 20 "$LOG_BUF.build" >&2
+		die "building $comp failed"
+	}
+}
+
+GW_STAGED=""
+
+fetch_gateway() {
+	local src ver commit date
+	[ "$GW_FETCH" = 1 ] || return 0
+	step "fetch gateway"
+	if [ "$GW_SOURCE" = release ]; then
+		fetch_gateway_release
+		return 0
+	fi
+	src=$(src_for gateway)
+	ver=$GW_TARGET_VERSION
+	commit=$(git_commit "$src")
+	date=$(git_commit_date "$src")
+	mkdir -p "$STAGE/gateway"
+	go_build gateway "$src" "$STAGE/gateway/ay-gateway" \
+		-ldflags "-s -w -X main.Version=$ver -X main.Commit=$commit -X main.BuildDate=$date" ./cmd/server
+	[ "$DRY_RUN" = 1 ] && return 0
+	adhoc_sign "$STAGE/gateway/ay-gateway"
+	GW_STAGED="$STAGE/gateway/ay-gateway"
+}
+
+fetch_bulkhead() {
+	local src
+	step "build bulkhead"
+	src=$(src_for bulkhead)
+	mkdir -p "$STAGE/bulkhead"
+	go_build bulkhead "$src" "$STAGE/bulkhead/account-scope.dylib" -buildmode=c-shared .
+	[ "$DRY_RUN" = 1 ] && return 0
+	adhoc_sign "$STAGE/bulkhead/account-scope.dylib"
+}
+
+fetch_logbook() {
+	local src b
+	step "build logbook"
+	src=$(src_for logbook)
+	mkdir -p "$STAGE/logbook"
+	go_build logbook "$src" "$STAGE/logbook/archive.dylib" -buildmode=c-shared ./cmd/archive-plugin
+	for b in archive-write archive-send archive-usage; do
+		go_build logbook "$src" "$STAGE/logbook/$b" "./cmd/$b"
+	done
+	[ "$DRY_RUN" = 1 ] && return 0
+	for b in archive.dylib archive-write archive-send archive-usage; do
+		adhoc_sign "$STAGE/logbook/$b"
+	done
+}
+
+fetch_ay() {
+	local src ver commit
+	step "build ay"
+	src=$(src_for ay)
+	ver=$(git_version "$src")
+	commit=$(git_commit "$src")
+	mkdir -p "$STAGE/ay"
+	go_build ay "$src" "$STAGE/ay/ay" -ldflags "-s -w -X main.version=$ver -X main.commit=$commit" ./cmd/ay
+	[ "$DRY_RUN" = 1 ] && return 0
+	adhoc_sign "$STAGE/ay/ay"
+}
+
+fetch_aybar() {
+	local src devdir app bid want
+	step "build aybar"
+	src=$(src_for aybar)
+	devdir=$(developer_dir_env)
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "build AyBar in $src with tuist and xcodebuild (Release)"
+		return 0
+	fi
+	say "building AyBar from $src (this takes a while)"
+	(
+		cd "$src" &&
+			env "$devdir" tuist install &&
+			env "$devdir" tuist generate --no-open &&
+			env "$devdir" xcodebuild build -workspace AyBar.xcworkspace -scheme AyBar \
+				-configuration Release -destination 'platform=macOS' \
+				-derivedDataPath "$STAGE/aybar/dd"
+	) >>"$LOG_BUF.build" 2>&1 || {
+		tail -n 20 "$LOG_BUF.build" >&2
+		die "building AyBar failed"
+	}
+	app="$STAGE/aybar/dd/Build/Products/Release/AyBar.app"
+	[ -d "$app" ] || die "the AyBar build produced no app at $app"
+	bid=$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null || true)
+	want=$(mf_get aybar.bundle_id)
+	[ "$bid" = "$want" ] || die "built app has bundle id '$bid', expected $want"
+	strip_quarantine "$app"
+	AYBAR_STAGED=$app
+}
+
+AYBAR_STAGED=""
+
+# --- rendering --------------------------------------------------------------
+
+yaml_key_value() {
+	# first value of KEY: in FILE (indent-insensitive), without quotes
+	awk -v k="$2" '
+		{ line = $0; sub(/^[ \t]+/, "", line) }
+		index(line, k ":") == 1 {
+			v = substr(line, length(k) + 2); sub(/^[ \t]+/, "", v); sub(/[ \t]+#.*$/, "", v)
+			gsub(/^["'"'"']|["'"'"']$/, "", v); print v; exit
+		}' "$1"
+}
+
+first_client_key() {
+	# first entry under access.api-keys
+	awk '
+		/^access:/ { inacc = 1; next }
+		/^[^ \t#]/ { inacc = 0; inkeys = 0 }
+		inacc && /^[ \t]+api-keys:/ { inkeys = 1; next }
+		inkeys && /^[ \t]+-/ {
+			v = $0; sub(/^[ \t]+-[ \t]*/, "", v); sub(/[ \t]+#.*$/, "", v)
+			gsub(/^["'"'"']|["'"'"']$/, "", v); print v; exit
+		}
+		inkeys && /^[ \t]+[a-z]/ { inkeys = 0 }' "$1"
+}
+
+CLIENT_KEY=""
+KEY_IS_NEW=0
+SERVER_ID=""
+
+gateway_identity() {
+	# keep the client key and server id of a config we wrote before
+	local src=""
+	if [ -f "$GW_CONFIG" ]; then
+		src=$GW_CONFIG
+	fi
+	if [ -n "$src" ]; then
+		CLIENT_KEY=$(first_client_key "$src")
+		SERVER_ID=$(yaml_key_value "$src" server-id)
+	fi
+	if [ -z "$CLIENT_KEY" ]; then
+		if [ "$DRY_RUN" = 1 ]; then
+			CLIENT_KEY="<generated>"
+		else
+			CLIENT_KEY=$(openssl rand -hex 24) || die "openssl rand failed"
+			KEY_IS_NEW=1
+		fi
+	fi
+	if [ -z "$SERVER_ID" ]; then
+		SERVER_ID=$(uuidgen | tr '[:upper:]' '[:lower:]')
+	fi
+}
+
+render_gateway_config() {
+	local plugins_enabled=false
+	if contains_word "$INSTALLED_COMPONENTS" bulkhead || contains_word "$INSTALLED_COMPONENTS" logbook; then
+		plugins_enabled=true
+	fi
+	cat <<EOF
+# written by ay-shipyard. If you edit this file, ay-shipyard keeps your version
+# and writes config.yaml.new next to it instead. Every field is documented in
+# config.example.yaml of ay-gateway.
+config-version: 8
+server:
+  server-id: "$SERVER_ID"
+  host: "127.0.0.1"
+  port: $PORT
+management:
+  secret-key: ""
+  disable-control-panel: true
+access:
+  api-keys:
+    - "$CLIENT_KEY"
+oauth:
+  auth-dir: "$AUTH_DIR"
+plugins:
+  enabled: $plugins_enabled
+  dir: "$PLUGINS_DIR"
+EOF
+	if [ "$plugins_enabled" = true ]; then
+		printf '  configs:\n'
+	fi
+	if contains_word "$INSTALLED_COMPONENTS" bulkhead; then
+		cat <<'EOF'
+    # ay-bulkhead stays off until you define a scope; see its README. Then set
+    # enabled: true and add require: ["account-scope"] under plugins.
+    account-scope:
+      enabled: false
+      priority: 1
+      default_scope: personal
+EOF
+	fi
+	if contains_word "$INSTALLED_COMPONENTS" logbook; then
+		if [ -f "$LB_CONFIG" ] || [ -n "$LOGBOOK_RECEIVER" ]; then
+			cat <<EOF
+    archive:
+      enabled: true
+      settings_file: "$LB_CONFIG"
+EOF
+		else
+			cat <<EOF
+    # ay-logbook needs a receiver: rerun with --logbook-receiver user@IP
+    archive:
+      enabled: false
+      settings_file: "$LB_CONFIG"
+EOF
+		fi
+	fi
+}
+
+render_ay_config() {
+	cat <<EOF
+# written by ay-shipyard; see DESIGN.md in the ay repo for every key
+version: 1
+shell_prefix: cc-
+
+claude_models:
+  opus: $(mf_get ay.claude_models.opus)
+  sonnet: $(mf_get ay.claude_models.sonnet)
+  haiku: $(mf_get ay.claude_models.haiku)
+
+gateways:
+  main:
+    url: http://127.0.0.1:$PORT
+    config: $GW_CONFIG
+    binary: $BIN_DIR/ay-gateway
+    auth_dirs: [$AUTH_DIR]
+
+profiles:
+  claude:
+    gateway: main
+    models:
+      opus: "{opus}"
+      sonnet: "{sonnet}"
+      haiku: "{haiku}"
+      main: "{opus}"
+EOF
+}
+
+lb_phys_data() {
+	printf '/System/Volumes/Data%s\n' "$(physical_path "$LB_DATA")"
+}
+
+render_logbook_config() {
+	local data uuid
+	data=$(lb_phys_data)
+	uuid=$1
+	cat <<EOF
+# written by ay-shipyard. Keys are listed in the ay-logbook README; unknown keys
+# disable capture, so only add keys this version knows.
+schema_version: 1
+writer_socket: $data/writer.sock
+log_file: $LB_LOG_DIR/archive-writer.log
+queue:
+  path: $data/queue
+  volume_uuid: $uuid
+  internal: true
+  max_gib: 25
+  min_free_gib: 20
+spill:
+  path: $data/spill
+  volume_uuid: $uuid
+  internal: true
+  max_gib: 5
+  min_free_gib: 20
+  segment_mib: 4
+sender:
+  host: $LOGBOOK_RECEIVER
+  command: /usr/local/bin/llm-archive-receive
+EOF
+}
+
+render_plist() {
+	# render_plist LABEL LOGDIR LOGNAME ARGS...
+	local label=$1 logdir=$2 logname=$3 a
+	shift 3
+	cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$(xml_escape "$label")</string>
+  <key>ProgramArguments</key>
+  <array>
+EOF
+	for a in "$@"; do
+		printf '    <string>%s</string>\n' "$(xml_escape "$a")"
+	done
+	cat <<EOF
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>WorkingDirectory</key><string>$(xml_escape "$logdir")</string>
+  <key>StandardOutPath</key><string>$(xml_escape "$logdir/$logname.out.log")</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "$logdir/$logname.err.log")</string>
+</dict>
+</plist>
+EOF
+}
+
+# --- apply ------------------------------------------------------------------
+
+NEW_FILES=""
+GW_CHANGED=0
+GW_WAS_INSTALLED=0
+
+# put_config RENDERED DST COMP: never overwrites a file the user changed
+put_config() {
+	local rendered=$1 dst=$2 comp=$3 entry rec cur new origin
+	new=$(sha256_of "$rendered")
+	if [ ! -e "$dst" ]; then
+		put_file "$rendered" "$dst" 600 "$comp" config || true
+		return 0
+	fi
+	cur=$(sha256_of "$dst")
+	if [ "$cur" = "$new" ]; then
+		if [ "$DRY_RUN" != 1 ] && ! inv_get "$dst" >/dev/null; then
+			inv_put file "$dst" "$cur" created - "$comp" config -
+		fi
+		return 1
+	fi
+	if entry=$(inv_get "$dst"); then
+		rec=$(printf '%s' "$entry" | cut -f3)
+		origin=$(printf '%s' "$entry" | cut -f4)
+		if [ "$rec" = "$cur" ] && [ "$origin" = created ]; then
+			put_file "$rendered" "$dst" 600 "$comp" config || true
+			return 0
+		fi
+		if [ "$rec" = "$new" ]; then
+			# only the user's edits differ from what we wrote last time
+			return 1
+		fi
+	elif [ "$ADOPT" = 1 ] && ! our_header "$dst"; then
+		if [ "$DRY_RUN" = 1 ]; then
+			dry "keep existing $dst as is (adopted)"
+		else
+			inv_put file "$dst" "$cur" adopted - "$comp" config -
+			say "kept your $dst as is"
+		fi
+		return 1
+	fi
+	# changed by the user, or kept by an earlier uninstall: leave it alone
+	if [ -e "$dst.new" ] && [ "$(sha256_of "$dst.new")" = "$new" ]; then
+		return 1
+	fi
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "keep your $dst, write $dst.new"
+		return 1
+	fi
+	rm -f "$dst.new"
+	cp "$rendered" "$dst.new" || die "cannot write $dst.new"
+	chmod 600 "$dst.new"
+	inv_put file "$dst.new" "$new" created - "$comp" confignew -
+	if ! inv_get "$dst" >/dev/null; then
+		inv_put file "$dst" "$cur" kept - "$comp" config -
+	fi
+	NEW_FILES="${NEW_FILES}$dst.new
+"
+	CHANGES=$((CHANGES + 1))
+	say "kept your $dst; the version ay-shipyard would write is in $dst.new"
+	return 1
+}
+
+launchctl_bootout() {
+	local label=$1
+	if agent_loaded "$label"; then
+		if [ "$DRY_RUN" = 1 ]; then
+			dry "launchctl bootout gui/$UID_NUM/$label"
+			return 0
+		fi
+		launchctl bootout "gui/$UID_NUM/$label" </dev/null >/dev/null 2>&1 || true
+		local i=0
+		while agent_loaded "$label" && [ $i -lt 20 ]; do
+			sleep 0.25
+			i=$((i + 1))
+		done
+		log_line "stopped $label"
+	fi
+}
+
+# put_agent LABEL PLIST_RENDERED COMP: bootout, write, bootstrap, kickstart
+put_agent() {
+	local label=$1 rendered=$2 comp=$3 plist="$AGENTS_DIR/$1.plist" changed=1 loaded=0
+	plutil -lint "$rendered" >/dev/null || die "generated plist for $label is invalid"
+	if [ -f "$plist" ] && inv_get "$plist" >/dev/null && [ "$(sha256_of "$plist")" = "$(sha256_of "$rendered")" ]; then
+		changed=0
+	fi
+	agent_loaded "$label" && loaded=1
+	if [ "$changed" = 0 ] && [ "$loaded" = 1 ]; then
+		return 1
+	fi
+	if [ "$changed" = 1 ]; then
+		# a foreign job being taken over is remembered so uninstall can bring it back
+		if [ "$loaded" = 1 ] && [ -f "$plist" ] && ! inv_get "$plist" >/dev/null; then
+			FOREIGN_WAS_LOADED="${FOREIGN_WAS_LOADED}$label
+"
+		fi
+		launchctl_bootout "$label"
+		put_file "$rendered" "$plist" 644 "$comp" agent "$label" || true
+		if [ "$DRY_RUN" != 1 ] && grep -qx "$label" <<<"$FOREIGN_WAS_LOADED"; then
+			inv_put file "$plist" "$(sha256_of "$plist")" adopted "$(inv_field "$plist" 5)" "$comp" agent "$label:wasloaded"
+		fi
+	fi
+	step "start $label"
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "launchctl bootstrap gui/$UID_NUM $plist; launchctl kickstart gui/$UID_NUM/$label"
+		return 0
+	fi
+	launchctl bootstrap "gui/$UID_NUM" "$plist" </dev/null || die "launchctl bootstrap failed for $label"
+	launchctl kickstart "gui/$UID_NUM/$label" </dev/null >/dev/null 2>&1 || true
+	CHANGES=$((CHANGES + 1))
+	say "started $label"
+	return 0
+}
+
+FOREIGN_WAS_LOADED=""
+
+health_check() {
+	local key=$1 timeout=${AY_SHIPYARD_HEALTH_TIMEOUT:-20} waited=0
+	[ "$DRY_RUN" = 1 ] && { dry "check http://127.0.0.1:$PORT/v1/models"; return 0; }
+	while :; do
+		if printf 'header = "Authorization: Bearer %s"\n' "$key" |
+			curl -fsS -o /dev/null --max-time 2 -K - "http://127.0.0.1:$PORT/v1/models" 2>/dev/null; then
+			return 0
+		fi
+		if [ "$waited" -ge $((timeout * 4)) ]; then
+			return 1
+		fi
+		sleep 0.25
+		waited=$((waited + 1))
+	done
+}
+
+rollback_gateway() {
+	local line path backup
+	warn "the gateway did not answer after the upgrade; rolling back"
+	printf '%s' "$ROLLBACK" | while IFS='|' read -r path backup; do
+		[ -z "$path" ] && continue
+		if [ "$backup" = - ]; then
+			rm -rf "$path"
+			inv_del "$path"
+			log_line "rollback: removed $path"
+		else
+			rm -rf "$path.ay-shipyard-rb"
+			cp -Rp "$backup" "$path.ay-shipyard-rb" && mv -f "$path.ay-shipyard-rb" "$path"
+			line=$(inv_get "$path" || true)
+			if [ -n "$line" ]; then
+				inv_put file "$path" "$(any_sha "$path")" "$(printf '%s' "$line" | cut -f4)" "$(printf '%s' "$line" | cut -f5)" \
+					"$(printf '%s' "$line" | cut -f6)" "$(printf '%s' "$line" | cut -f7)" "$(printf '%s' "$line" | cut -f8)"
+			fi
+			log_line "rollback: restored $path"
+		fi
+	done
+	if [ -f "$TMP_ROOT/state.before" ]; then
+		cp "$TMP_ROOT/state.before" "$STATE_FILE"
+	fi
+	launchctl kickstart -k "gui/$UID_NUM/$GW_LABEL" </dev/null >/dev/null 2>&1 || true
+	if health_check "$CLIENT_KEY"; then
+		err "upgrade failed its health check; the previous version is back and answering"
+	else
+		err "upgrade failed its health check and the previous version does not answer either; see $GW_LOG_DIR"
+	fi
+	exit 1
+}
+
+apply_gateway() {
+	local rendered plist
+	step "install gateway"
+	if [ "$DRY_RUN" = 1 ] && [ "$GW_FETCH" = 1 ]; then
+		dry "install $BIN_DIR/ay-gateway $GW_TARGET_VERSION"
+	fi
+	if [ -n "$GW_STAGED" ]; then
+		if put_file "$GW_STAGED" "$BIN_DIR/ay-gateway" 755 gateway bin; then
+			GW_CHANGED=1
+		fi
+	elif [ "$DRY_RUN" != 1 ]; then
+		say "ay-gateway $GW_TARGET_VERSION is already installed"
+	fi
+	ensure_dir "$AUTH_DIR" 700 gateway auth
+	ensure_dir "$GW_LOG_DIR" 755 gateway log
+	state_set gateway.version "$GW_TARGET_VERSION"
+	state_set gateway.base_version "$GW_BASE_VERSION"
+	state_set gateway.source "$GW_SOURCE"
+	state_set port "$PORT"
+	state_set prefix "$PREFIX"
+}
+
+apply_gateway_config() {
+	local rendered
+	step "gateway config"
+	gateway_identity
+	rendered="$TMP_ROOT/config.yaml"
+	render_gateway_config >"$rendered"
+	if put_config "$rendered" "$GW_CONFIG" gateway; then
+		GW_CHANGED=1
+	fi
+	# an adopted or kept config may carry another key than the one we rendered
+	if [ -f "$GW_CONFIG" ]; then
+		local k
+		k=$(first_client_key "$GW_CONFIG")
+		if [ -n "$k" ] && [ "$k" != "$CLIENT_KEY" ]; then
+			CLIENT_KEY=$k
+			KEY_IS_NEW=0
+		fi
+	fi
+}
+
+apply_gateway_service() {
+	local rendered
+	if [ "$NO_SERVICE" = 1 ]; then
+		say "--no-service: no LaunchAgent for the gateway; start it with: $BIN_DIR/ay-gateway -config $GW_CONFIG"
+		return 0
+	fi
+	step "gateway service"
+	rendered="$TMP_ROOT/$GW_LABEL.plist"
+	render_plist "$GW_LABEL" "$GW_LOG_DIR" gateway "$BIN_DIR/ay-gateway" -config "$GW_CONFIG" >"$rendered"
+	if put_agent "$GW_LABEL" "$rendered" gateway; then
+		GW_CHANGED=1
+	elif [ "$GW_CHANGED" = 1 ]; then
+		step "restart gateway"
+		if [ "$DRY_RUN" = 1 ]; then
+			dry "launchctl kickstart -k gui/$UID_NUM/$GW_LABEL"
+		else
+			launchctl kickstart -k "gui/$UID_NUM/$GW_LABEL" >/dev/null 2>&1 || die "cannot restart $GW_LABEL"
+			say "restarted $GW_LABEL"
+		fi
+	fi
+	[ "$GW_CHANGED" = 1 ] || return 0
+	step "health check"
+	if health_check "$CLIENT_KEY"; then
+		say "gateway answers on http://127.0.0.1:$PORT"
+		return 0
+	fi
+	if [ "$GW_WAS_INSTALLED" = 1 ] && [ -n "$ROLLBACK" ]; then
+		rollback_gateway
+	fi
+	die "the gateway does not answer on port $PORT; see $GW_LOG_DIR/gateway.err.log and run 'install.sh doctor'"
+}
+
+apply_bulkhead() {
+	step "install bulkhead"
+	[ "$DRY_RUN" = 1 ] && { dry "install $PLUGINS_DIR/account-scope.dylib"; return 0; }
+	ensure_dir "$PLUGINS_DIR" 755 bulkhead plugin
+	if put_file "$STAGE/bulkhead/account-scope.dylib" "$PLUGINS_DIR/account-scope.dylib" 644 bulkhead plugin; then
+		GW_CHANGED=1
+	fi
+	state_set bulkhead.version "$(git_version "$(src_for bulkhead)")"
+}
+
+apply_logbook() {
+	local b uuid rendered
+	step "install logbook"
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "install $PLUGINS_DIR/archive.dylib and archive-write, archive-send, archive-usage in $BIN_DIR"
+	else
+		ensure_dir "$PLUGINS_DIR" 755 logbook plugin
+		if put_file "$STAGE/logbook/archive.dylib" "$PLUGINS_DIR/archive.dylib" 644 logbook plugin; then
+			GW_CHANGED=1
+		fi
+		for b in archive-write archive-send archive-usage; do
+			put_file "$STAGE/logbook/$b" "$BIN_DIR/$b" 755 logbook bin || true
+		done
+		state_set logbook.version "$(git_version "$(src_for logbook)")"
+	fi
+	if [ -z "$LOGBOOK_RECEIVER" ] && [ ! -f "$LB_CONFIG" ]; then
+		say "ay-logbook is installed but not configured: rerun with --logbook-receiver user@IP to write $LB_CONFIG and start its writer and sender"
+		return 0
+	fi
+	step "logbook config"
+	if [ -n "$LOGBOOK_RECEIVER" ]; then
+		uuid=$(diskutil info -plist /System/Volumes/Data 2>/dev/null | plutil -extract VolumeUUID raw -o - - 2>/dev/null || true)
+		[ -n "$uuid" ] || die "cannot read the volume UUID of /System/Volumes/Data"
+		if [ ${#LB_DATA} -gt 0 ] && [ "$(printf '%s/writer.sock' "$(lb_phys_data)" | wc -c)" -gt 100 ]; then
+			die "the logbook writer socket path would be longer than 100 bytes; HOME is too deep for ay-logbook"
+		fi
+		rendered="$TMP_ROOT/archive.yaml"
+		render_logbook_config "$uuid" >"$rendered"
+		ensure_dir "$LB_DATA" 700 logbook data
+		ensure_dir "$LB_DATA/queue" 700 logbook data
+		ensure_dir "$LB_DATA/spill" 700 logbook data
+		ensure_dir "$LB_DATA/usage" 700 logbook data
+		put_config "$rendered" "$LB_CONFIG" logbook || true
+	fi
+	ensure_dir "$LB_LOG_DIR" 755 logbook log
+	if [ "$NO_SERVICE" = 1 ]; then
+		say "--no-service: no LaunchAgents for the logbook writer and sender"
+		return 0
+	fi
+	rendered="$TMP_ROOT/$LB_WRITER_LABEL.plist"
+	render_plist "$LB_WRITER_LABEL" "$LB_LOG_DIR" archive-writer "$BIN_DIR/archive-write" --config "$LB_CONFIG" \
+		--usage-ledger "$(lb_phys_data)/usage" >"$rendered"
+	put_agent "$LB_WRITER_LABEL" "$rendered" logbook || true
+	rendered="$TMP_ROOT/$LB_SENDER_LABEL.plist"
+	render_plist "$LB_SENDER_LABEL" "$LB_LOG_DIR" archive-sender "$BIN_DIR/archive-send" --config "$LB_CONFIG" >"$rendered"
+	put_agent "$LB_SENDER_LABEL" "$rendered" logbook || true
+}
+
+apply_ay() {
+	local rendered
+	step "install ay"
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "install $BIN_DIR/ay"
+	else
+		put_file "$STAGE/ay/ay" "$BIN_DIR/ay" 755 ay bin || true
+		state_set ay.version "$(git_version "$(src_for ay)")"
+	fi
+	rendered="$TMP_ROOT/ay-config.yaml"
+	render_ay_config >"$rendered"
+	put_config "$rendered" "$AY_CONFIG" ay || true
+}
+
+apply_aybar() {
+	step "install aybar"
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "install $AYBAR_DEST"
+		return 0
+	fi
+	put_file "$AYBAR_STAGED" "$AYBAR_DEST" 755 aybar app || true
+	state_set aybar.version "$(plutil -extract CFBundleShortVersionString raw -o - "$AYBAR_DEST/Contents/Info.plist" 2>/dev/null || echo unknown)"
+}
+
+rc_file() {
+	case "$(basename "${SHELL:-}")" in
+	zsh) printf '%s\n' "${ZDOTDIR:-$HOME}/.zshrc" ;;
+	bash) printf '%s\n' "$HOME/.bash_profile" ;;
+	*) return 1 ;;
+	esac
+}
+
+rc_line() {
+	if under_home "$BIN_DIR"; then
+		# shellcheck disable=SC2016
+		printf 'export PATH="$HOME/%s:$PATH"\n' "${BIN_DIR#"$HOME"/}"
+	else
+		# shellcheck disable=SC2016
+		printf 'export PATH="%s:$PATH"\n' "$BIN_DIR"
+	fi
+}
+
+apply_path() {
+	local rc line created=0 addnl=0 last
+	case ":${PATH:-}:" in *":$BIN_DIR:"*) return 0 ;; esac
+	step "PATH"
+	line=$(rc_line)
+	if ! rc=$(rc_file); then
+		say "$BIN_DIR is not on your PATH. Add this line to your shell startup file:"
+		say "  $line"
+		return 0
+	fi
+	if [ -f "$rc" ] && grep -q '^# >>> ay-shipyard >>>' "$rc"; then
+		return 0
+	fi
+	if [ -L "$rc" ]; then
+		say "$BIN_DIR is not on your PATH. $rc is a symlink, so ay-shipyard leaves it alone; add this line where it points:"
+		say "  $line"
+		return 0
+	fi
+	if [ "$MODIFY_RC" != 1 ]; then
+		if [ "$YES" = 1 ] || ! ask_yes_no "Add $BIN_DIR to PATH in $rc?"; then
+			say "$BIN_DIR is not on your PATH. Add this line to $rc (or rerun with --modify-rc):"
+			say "  $line"
+			return 0
+		fi
+	fi
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "add the ay-shipyard PATH block to $rc"
+		return 0
+	fi
+	if [ ! -e "$rc" ]; then
+		created=1
+	elif [ -s "$rc" ]; then
+		last=$(tail -c 1 "$rc" | od -An -c | tr -d ' ')
+		[ "$last" = '\n' ] || addnl=1
+	fi
+	{
+		[ "$addnl" = 1 ] && printf '\n'
+		printf '# >>> ay-shipyard >>>\n%s\n# <<< ay-shipyard <<<\n' "$line"
+	} >>"$rc" || die "cannot write $rc"
+	inv_put rcblock "$rc" - - - shipyard rc "created=$created,addnl=$addnl"
+	CHANGES=$((CHANGES + 1))
+	say "added $BIN_DIR to PATH in $rc (open a new terminal to use it)"
+}
+
+print_summary() {
+	if [ "$DRY_RUN" = 1 ]; then
+		say "dry run: nothing was changed"
+		return 0
+	fi
+	if [ "$CHANGES" = 0 ]; then
+		say "nothing to do: everything is already installed and up to date"
+	else
+		say "done ($CHANGES change(s)); log: $LOG_FILE"
+	fi
+	if [ -n "$NEW_FILES" ]; then
+		say "review and merge these by hand:"
+		printf '%s' "$NEW_FILES" | sed 's/^/  /'
+	fi
+	if contains_word "$COMPONENTS" gateway && [ "$KEY_IS_NEW" = 1 ]; then
+		# printed once, never logged
+		printf '\nGateway client key (stored only in %s):\n  %s\n\n' "$GW_CONFIG" "$CLIENT_KEY"
+		printf 'Use it from Claude Code:\n'
+		printf '  export ANTHROPIC_BASE_URL=http://127.0.0.1:%s\n' "$PORT"
+		printf '  export ANTHROPIC_AUTH_TOKEN=%s\n' "$CLIENT_KEY"
+		printf 'Sign in to a provider: %s -config %s -claude-login\n' "$BIN_DIR/ay-gateway" "$GW_CONFIG"
+	fi
+}
+
+cmd_install() {
+	local c
+	step "preflight"
+	detect_platform
+	resolve_components
+	[ -n "$COMPONENTS" ] || { printf 'error: no components selected\n' >&2; exit 2; }
+	plan_install
+	STAGE="$TMP_ROOT/stage"
+	mkdir -p "$STAGE"
+	# everything is fetched, verified and built before anything in HOME changes
+	contains_word "$COMPONENTS" gateway && fetch_gateway
+	contains_word "$COMPONENTS" bulkhead && fetch_bulkhead
+	contains_word "$COMPONENTS" logbook && fetch_logbook
+	contains_word "$COMPONENTS" ay && fetch_ay
+	if contains_word "$COMPONENTS" aybar && ! contains_word "$SKIP_COMPONENTS" aybar; then
+		fetch_aybar
+	fi
+	open_log
+	if [ "$DRY_RUN" != 1 ]; then
+		INV_READY=1
+		if [ -f "$STATE_FILE" ]; then
+			cp "$STATE_FILE" "$TMP_ROOT/state.before"
+		fi
+	fi
+	for c in gateway bulkhead logbook ay aybar; do
+		contains_word "$COMPONENTS" "$c" || continue
+		contains_word "$SKIP_COMPONENTS" "$c" && continue
+		case $c in
+		gateway) apply_gateway ;;
+		bulkhead) apply_bulkhead ;;
+		logbook) apply_logbook ;;
+		ay) apply_ay ;;
+		aybar) apply_aybar ;;
+		esac
+		if [ "$DRY_RUN" != 1 ]; then
+			local have
+			have=$(state_get components)
+			contains_word "$have" "$c" || state_set components "${have:+$have,}$c"
+		fi
+	done
+	local refresh=0
+	if contains_word "$COMPONENTS" gateway; then
+		refresh=1
+	elif [ "$GW_WAS_INSTALLED" = 1 ] && { contains_word "$COMPONENTS" bulkhead || contains_word "$COMPONENTS" logbook; }; then
+		refresh=1
+	fi
+	if [ "$refresh" = 1 ]; then
+		apply_gateway_config
+		apply_gateway_service
+	fi
+	apply_path
+	STEP="done"
+	print_summary
+}
+
+# --- uninstall --------------------------------------------------------------
+
+KEPT=""
+
+keep_note() {
+	KEPT="${KEPT}  - $*
+"
+}
+
+safe_rm_rf() {
+	# only paths strictly inside HOME (or recorded outside it), never HOME itself
+	local p=$1
+	case "$p" in "" | / | "$HOME" | "$HOME/") return 1 ;; esac
+	case "$p" in *"/../"* | *"/..") return 1 ;; esac
+	rm -rf "$p"
+}
+
+remove_rc_block() {
+	local rc=$1 extra=$2 tmp after
+	[ -f "$rc" ] || return 0
+	if [ -L "$rc" ]; then
+		keep_note "$rc is now a symlink; remove the ay-shipyard PATH block from it by hand"
+		return 1
+	fi
+	grep -q '^# >>> ay-shipyard >>>' "$rc" || return 0
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "remove the ay-shipyard PATH block from $rc"
+		return 0
+	fi
+	after=$(awk '/^# <<< ay-shipyard <<</ { seen = 1; next } seen { n++ } END { print n + 0 }' "$rc")
+	tmp="$rc.ay-shipyard-tmp.$$"
+	awk '/^# >>> ay-shipyard >>>/ { skip = 1; next } /^# <<< ay-shipyard <<</ { skip = 0; next } !skip' "$rc" >"$tmp" || return 1
+	case "$extra" in *addnl=1*)
+		if [ "$after" = 0 ]; then
+			# drop the newline we added before the block
+			printf '%s' "$(cat "$tmp")" >"$tmp.2" && mv -f "$tmp.2" "$tmp"
+		fi
+		;;
+	esac
+	chmod "$(stat -f %Lp "$rc")" "$tmp" 2>/dev/null || true
+	mv -f "$tmp" "$rc"
+	case "$extra" in *created=1*)
+		if [ ! -s "$rc" ]; then
+			rm -f "$rc"
+		fi
+		;;
+	esac
+	say "removed the PATH block from $rc"
+}
+
+cmd_uninstall() {
+	local kind path sha origin backup comp class extra cur label line n removed=0 dirs
+	step "uninstall"
+	if [ -n "$OPT_COMPONENTS" ]; then
+		printf 'error: uninstall always removes every component; drop --components\n' >&2
+		exit 2
+	fi
+	if [ ! -f "$INVENTORY" ]; then
+		say "ay-shipyard has not installed anything for this user (no $INVENTORY)"
+		return 0
+	fi
+	if [ "$PURGE" = 1 ] && [ "$DRY_RUN" != 1 ]; then
+		if ! ask_yes_no "Purge also deletes the configs, the credentials in $AUTH_DIR (if ay-shipyard created it) and logbook data. Continue?"; then
+			refuse "purge needs confirmation: rerun with --yes to confirm"
+		fi
+	fi
+	INV_READY=1
+	if [ "$DRY_RUN" != 1 ] && [ -f "$LOG_FILE" ]; then
+		LOG_OPEN=1
+	fi
+	log_line "uninstall (purge=$PURGE force=$FORCE)"
+	dirs="$TMP_ROOT/dirs"
+	awk -F'\t' '$1 == "dir" { print length($2) "\t" $2 "\t" $7 }' "$INVENTORY" | sort -rn | cut -f2- >"$dirs"
+
+	# agents first so nothing runs the binaries while they go away
+	while IFS=$'\t' read -r kind path sha origin backup comp class extra; do
+		[ "$class" = agent ] || continue
+		label=${extra%%:*}
+		if [ -f "$path" ] && [ "$(sha256_of "$path")" != "$sha" ] && [ "$FORCE" != 1 ]; then
+			continue
+		fi
+		step "stop $label"
+		launchctl_bootout "$label"
+	done <"$INVENTORY"
+
+	# files, newest first
+	n=$(awk 'END { print NR }' "$INVENTORY")
+	while [ "$n" -gt 0 ]; do
+		line=$(awk -v n="$n" 'NR == n' "$INVENTORY")
+		n=$((n - 1))
+		IFS=$'\t' read -r kind path sha origin backup comp class extra <<EOF2
+$line
+EOF2
+		[ -n "${path:-}" ] || continue
+		case "$kind" in
+		dir) continue ;;
+		rcblock)
+			if remove_rc_block "$path" "$extra" && [ "$DRY_RUN" != 1 ]; then
+				inv_del "$path"
+			fi
+			continue
+			;;
+		esac
+		case "$class" in
+		config)
+			if [ "$PURGE" != 1 ]; then
+				keep_note "$path (config; --purge removes it)"
+				[ "$DRY_RUN" = 1 ] || inv_del "$path"
+				continue
+			fi
+			if [ "$origin" = adopted ]; then
+				keep_note "$path (it was yours before ay-shipyard adopted it)"
+				[ "$DRY_RUN" = 1 ] || inv_del "$path"
+				continue
+			fi
+			;;
+		esac
+		if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+			[ "$DRY_RUN" = 1 ] || inv_del "$path"
+			continue
+		fi
+		cur=$(any_sha "$path")
+		if [ "$cur" != "$sha" ] && [ "$FORCE" != 1 ] && [ "$class" != config ]; then
+			if [ "$class" = confignew ]; then
+				keep_note "$path (you edited it)"
+				[ "$DRY_RUN" = 1 ] || inv_del "$path"
+			else
+				keep_note "$path changed since it was installed; kept (--force removes it)"
+			fi
+			continue
+		fi
+		if [ "$DRY_RUN" = 1 ]; then
+			dry "remove $path"
+			if [ "$backup" != - ]; then dry "restore the original $path from $backup"; fi
+			continue
+		fi
+		step "remove $path"
+		if [ "$extra" = sudo ]; then
+			if [ "$USE_SUDO" != 1 ]; then
+				keep_note "$path was installed with sudo; rerun uninstall with --use-sudo to remove it"
+				continue
+			fi
+			sudo_step "removing $path" /bin/rm -rf "$path" || die "cannot remove $path"
+		else
+			safe_rm_rf "$path" || die "refusing to remove $path"
+		fi
+		removed=$((removed + 1))
+		log_line "removed $path"
+		if [ "$backup" != - ] && [ -e "$backup" ]; then
+			mv -f "$backup" "$path" || die "cannot restore $backup"
+			say "restored the original $path"
+			case "$extra" in *:wasloaded)
+				launchctl bootstrap "gui/$UID_NUM" "$path" </dev/null >/dev/null 2>&1 || warn "could not load the restored $path"
+				;;
+			esac
+		fi
+		inv_del "$path"
+	done
+
+	if [ "$DRY_RUN" = 1 ]; then
+		say "dry run: nothing was changed"
+		return 0
+	fi
+
+	# runtime files our own services produced
+	step "remove leftovers"
+	rm -f "$GW_LOG_DIR/gateway.out.log" "$GW_LOG_DIR/gateway.err.log" \
+		"$LB_LOG_DIR/archive-writer.out.log" "$LB_LOG_DIR/archive-writer.err.log" \
+		"$LB_LOG_DIR/archive-sender.out.log" "$LB_LOG_DIR/archive-sender.err.log"
+	if [ -d "$PLUGINS_DIR/.shadow" ]; then
+		# copies the gateway makes of the plugins it loaded
+		find "$PLUGINS_DIR/.shadow" -maxdepth 1 -type f -name 'ay-plugin-*' -delete 2>/dev/null || true
+		rmdir "$PLUGINS_DIR/.shadow" 2>/dev/null || true
+	fi
+
+	if [ -n "$(awk -F'\t' '$1 != "dir"' "$INVENTORY")" ]; then
+		say "uninstall incomplete; still recorded in $INVENTORY:"
+		awk -F'\t' '$1 != "dir" { print "  " $2 }' "$INVENTORY"
+		if [ -n "$KEPT" ]; then printf 'kept:\n%s' "$KEPT"; fi
+		exit 1
+	fi
+
+	# directories, deepest first
+	while IFS=$'\t' read -r path class; do
+		[ -n "$path" ] || continue
+		case "$class" in
+		auth | data)
+			if [ "$PURGE" = 1 ]; then
+				safe_rm_rf "$path" && log_line "purged $path"
+			elif [ -d "$path" ] && [ -n "$(ls -A "$path" 2>/dev/null)" ]; then
+				keep_note "$path (credentials or data; --purge removes it)"
+			else
+				rmdir "$path" 2>/dev/null || true
+			fi
+			;;
+		log)
+			if [ "$PURGE" = 1 ] && [ "$path" != "$LOG_DIR" ]; then
+				safe_rm_rf "$path"
+			elif [ "$path" != "$LOG_DIR" ] && [ -d "$path" ] && [ -n "$(ls -A "$path" 2>/dev/null)" ]; then
+				keep_note "$path (logs; --purge removes them)"
+			fi
+			rmdir "$path" 2>/dev/null || true
+			;;
+		*) rmdir "$path" 2>/dev/null || true ;;
+		esac
+	done <"$dirs"
+	if [ "$PURGE" = 1 ] && [ -d "$AUTH_DIR" ] && ! grep -q "^$AUTH_DIR	" "$dirs"; then
+		keep_note "$AUTH_DIR existed before ay-shipyard, so purge leaves it"
+	fi
+
+	# our own state and log go last, then every directory we created that is now empty
+	LOG_OPEN=0
+	rm -f "$LOG_FILE" "$INVENTORY" "$STATE_FILE"
+	rm -rf "$BACKUP_DIR"
+	while IFS=$'\t' read -r path class; do
+		[ -n "$path" ] && rmdir "$path" 2>/dev/null || true
+	done <"$dirs"
+	say "uninstalled ($removed item(s) removed)"
+	if [ -n "$KEPT" ]; then printf 'kept:\n%s' "$KEPT"; fi
+	return 0
+}
+
+# --- status and doctor (read-only) ------------------------------------------
+
+cmd_status() {
+	local c v
+	if [ ! -f "$STATE_FILE" ]; then
+		echo "ay-shipyard has not installed anything for this user"
+		return 0
+	fi
+	UID_NUM=${UID_NUM:-$(id -u)}
+	echo "components: $(state_get components)"
+	for c in gateway bulkhead logbook ay aybar; do
+		v=$(state_get "$c.version")
+		[ -n "$v" ] && printf '  %-9s %s\n' "$c" "$v"
+	done
+	echo "prefix:     $(state_get prefix)"
+	echo "port:       $(state_get port)"
+	for c in "$GW_LABEL" "$LB_WRITER_LABEL" "$LB_SENDER_LABEL"; do
+		if inv_get "$AGENTS_DIR/$c.plist" >/dev/null; then
+			if agent_loaded "$c"; then echo "agent $c: loaded"; else echo "agent $c: not loaded"; fi
+		fi
+	done
+	echo "files:      $(awk -F'\t' '$1 != "dir"' "$INVENTORY" 2>/dev/null | awk 'END { print NR }') recorded in $INVENTORY"
+	return 0
+}
+
+DOC_FAIL=0
+
+doc_ok() { printf 'ok    %s\n' "$*"; }
+doc_warn() { printf 'warn  %s\n' "$*"; }
+doc_fail() {
+	printf 'FAIL  %s\n' "$*"
+	DOC_FAIL=1
+}
+
+cmd_doctor() {
+	local kind path sha origin backup comp class extra cur key code v
+	detect_platform
+	doc_ok "macOS $MACOS on $ARCH"
+	if [ ! -f "$INVENTORY" ]; then
+		doc_warn "ay-shipyard has not installed anything for this user"
+		return 0
+	fi
+	doc_ok "components: $(state_get components)"
+	for v in gateway bulkhead logbook ay aybar; do
+		[ -n "$(state_get "$v.version")" ] && doc_ok "$v $(state_get "$v.version")"
+	done
+	if [ -x "$BIN_DIR/ay" ]; then
+		v=$("$BIN_DIR/ay" version 2>/dev/null | head -n 1 || true)
+		[ -n "$v" ] && doc_ok "ay reports: $v"
+	fi
+	case ":${PATH:-}:" in
+	*":$BIN_DIR:"*) doc_ok "$BIN_DIR is on PATH" ;;
+	*) doc_warn "$BIN_DIR is not on PATH" ;;
+	esac
+	while IFS=$'\t' read -r kind path sha origin backup comp class extra; do
+		[ -z "$path" ] && continue
+		case "$kind" in dir | rcblock) continue ;; esac
+		if [ ! -e "$path" ]; then
+			doc_fail "missing: $path"
+			continue
+		fi
+		cur=$(any_sha "$path")
+		if [ "$cur" != "$sha" ]; then
+			case "$class" in
+			config) doc_warn "changed since install: $path" ;;
+			*) doc_fail "changed since install: $path" ;;
+			esac
+		fi
+		case "$class" in
+		plugin)
+			if codesign -v "$path" >/dev/null 2>&1; then doc_ok "signed: $path"; else doc_fail "not validly signed: $path"; fi
+			;;
+		esac
+		case "$class" in
+		bin | plugin | app)
+			if xattr -p com.apple.quarantine "$path" >/dev/null 2>&1; then
+				doc_fail "quarantine flag set: $path (xattr -d com.apple.quarantine '$path')"
+			fi
+			;;
+		agent)
+			label=${extra%%:*}
+			if agent_loaded "$label"; then doc_ok "agent $label loaded"; else doc_fail "agent $label not loaded"; fi
+			;;
+		esac
+	done <"$INVENTORY"
+	if contains_word "$(state_get components)" gateway && [ -f "$GW_CONFIG" ]; then
+		key=$(first_client_key "$GW_CONFIG")
+		code=$(printf 'header = "Authorization: Bearer %s"\n' "$key" |
+			curl -s -o /dev/null -w '%{http_code}' --max-time 3 -K - "http://127.0.0.1:$PORT/v1/models" 2>/dev/null || true)
+		case "$code" in
+		200) doc_ok "gateway answers /v1/models on port $PORT" ;;
+		000 | "") doc_fail "nothing answers on port $PORT" ;;
+		*) doc_fail "gateway on port $PORT answered HTTP $code" ;;
+		esac
+	fi
+	if is_external "$HOME" || is_external "$BIN_DIR"; then
+		doc_warn "install paths are on an external volume; LaunchAgents may be denied access"
+	fi
+	[ "$DOC_FAIL" = 0 ] || return 1
+	return 0
+}
+
+main() {
+	parse_args "$@"
+	load_manifest
+	init_runtime
+	init_paths
+	case "$CMD" in
+	install) cmd_install ;;
+	uninstall) cmd_uninstall ;;
+	status) cmd_status ;;
+	doctor) cmd_doctor ;;
+	esac
+}
+
+main "$@"
+exit $?
+}
