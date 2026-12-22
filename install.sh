@@ -62,7 +62,8 @@ usage() {
 	cat <<'EOF'
 usage: install.sh [install|uninstall|status|doctor] [options]
 
-  --components LIST      gateway,bulkhead,logbook,aybar,ay (default gateway,bulkhead,ay)
+  --components LIST      gateway,bulkhead,logbook,aybar,ay (default gateway,bulkhead,ay
+                         with --src-dir, gateway alone without)
   --source release|build release: ay-gateway from its GitHub release, the rest built
                          from source. build: everything built from source
   --src-dir DIR          parent of local checkouts (DIR/ay-gateway, DIR/ay-bulkhead, ...)
@@ -477,10 +478,21 @@ parse_args() {
 
 ALL_COMPONENTS="gateway,bulkhead,logbook,aybar,ay"
 DEFAULT_COMPONENTS="gateway,bulkhead,ay"
+# only ay-gateway publishes release assets today: without checkouts the
+# default set shrinks to what a plain release install can deliver
+RELEASE_ONLY_DEFAULT="gateway"
 COMPONENTS=""
 
+default_components() {
+	if [ -n "$SRC_DIR" ] || [ "$SOURCE" = build ]; then
+		printf '%s' "$DEFAULT_COMPONENTS"
+	else
+		printf '%s' "$RELEASE_ONLY_DEFAULT"
+	fi
+}
+
 resolve_components() {
-	local list=${OPT_COMPONENTS:-$DEFAULT_COMPONENTS} c out="" IFS=,
+	local list=${OPT_COMPONENTS:-$(default_components)} c out="" IFS=,
 	for c in $list; do
 		[ -z "$c" ] && continue
 		if ! contains_word "$ALL_COMPONENTS" "$c"; then

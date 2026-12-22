@@ -44,7 +44,7 @@ Then sign in to a provider with `~/.local/bin/ay-gateway -config ~/.config/ay-ga
 | ay CLI | `ay` | checkout | `~/.local/bin/ay`, `~/.config/ay/config.yaml` |
 | AyBar | `aybar` | checkout, needs Xcode and Tuist | `/Applications/AyBar.app`, or `~/Applications/AyBar.app` when `/Applications` isn't writable |
 
-The default set is `gateway,bulkhead,ay`. Only ay-gateway publishes release assets today, so the other components are built from local checkouts and the default set needs `--src-dir`. Without one the installer stops before changing anything and says which checkout is missing. AyBar is skipped with a message when Tuist or Xcode is missing.
+Only ay-gateway publishes release assets today, so the other components are built from local checkouts. With `--src-dir` (or `--source build`) the default set is `gateway,bulkhead,ay`. Without it the default is `gateway` alone, so a plain `curl | bash` works. Asking for bulkhead, logbook, ay or aybar without `--src-dir` stops before changing anything and says which checkout is missing. AyBar is skipped with a message when Tuist or Xcode is missing.
 
 Other paths:
 

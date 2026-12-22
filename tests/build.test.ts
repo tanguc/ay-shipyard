@@ -305,3 +305,26 @@ describe("ay CLI", () => {
     expect(cfg).toContain("opus: claude-opus-5-5");
   });
 });
+
+describe("default component set", () => {
+  test("without --src-dir the default is the gateway alone, so a plain release install works", () => {
+    const sb = box();
+    const mf = writeManifest(join(sb.root, "m.txt"), "0.2.0", shas);
+    const r = sb.run(["install", "--yes", "--port", String(sb.port), "--manifest", mf, "--release-base-url", rel.url()]);
+    expect(r.code).toBe(0);
+    expect(sb.run(["status"]).out).toMatch(/components: gateway\s*$/m);
+    expect(sb.exists(".local/bin/ay-gateway")).toBe(true);
+    expect(sb.exists(".local/bin/ay")).toBe(false);
+  });
+
+  test("with --src-dir the default adds bulkhead and ay", () => {
+    const sb = box();
+    const src = makeSources(join(sb.root, "src"));
+    const mf = writeManifest(join(sb.root, "m.txt"), "0.2.0", shas);
+    const r = sb.run(["install", "--yes", "--src-dir", src, "--port", String(sb.port), "--manifest", mf, "--release-base-url", rel.url()]);
+    expect(r.code).toBe(0);
+    expect(sb.run(["status"]).out).toMatch(/components: gateway,bulkhead,ay\s*$/m);
+    expect(sb.exists(".local/bin/ay")).toBe(true);
+  });
+});
+
