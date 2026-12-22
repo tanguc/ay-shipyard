@@ -73,6 +73,11 @@ describe("script hygiene", () => {
     }
   });
 
+  test("telemetry.url is empty or an https URL ending in /v1/install", () => {
+    const url = readFileSync(join(ROOT, "manifest.txt"), "utf8").match(/^telemetry\.url=(.*)$/m)?.[1] ?? "unset";
+    expect(url).toMatch(/^(https:\/\/[a-z0-9.-]+\/v1\/install)?$/);
+  });
+
   test("next-version.sh is executable and prints nothing or a vX.Y.Z tag", () => {
     const p = join(ROOT, ".github/scripts/next-version.sh");
     expect(statSync(p).mode & 0o111).not.toBe(0);

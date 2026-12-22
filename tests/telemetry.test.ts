@@ -175,7 +175,7 @@ describe("telemetry opt-out", () => {
     });
   }
 
-  test("an empty telemetry.url, as shipped until the endpoint exists, sends nothing", async () => {
+  test("an empty telemetry.url sends nothing", async () => {
     const sb = box();
     const r = sb.run(install(sb, manifest(sb, "")));
     expect(r.code).toBe(0);

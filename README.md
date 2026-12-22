@@ -173,7 +173,7 @@ Turn it off with any of:
 - `AY_TELEMETRY=0` (also `false`, `no`, `off`)
 - `DO_NOT_TRACK=1` (any value but empty, `0` or `false`)
 
-The event goes to the `telemetry.url` in the manifest. That URL is empty for now, which sends nothing at all, until the endpoint exists. The request is a single `curl` POST over `https://` only, in the background, with a 3 second limit and no retry; it never delays or fails the run, and `~/.curlrc` is not read for it.
+The event goes to the `telemetry.url` in the manifest, `https://ay-telemetry.driftops.cloud/v1/install`; an empty URL sends nothing at all. The request is a single `curl` POST over `https://` only, in the background, with a 3 second limit and no retry; it never delays or fails the run, and `~/.curlrc` is not read for it.
 
 The body is this JSON object and nothing else:
 

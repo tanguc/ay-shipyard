@@ -22,7 +22,7 @@ embedded_manifest() {
 manifest_version=1
 
 # anonymous install stats (README: Telemetry); empty sends nothing
-telemetry.url=
+telemetry.url=https://ay-telemetry.driftops.cloud/v1/install
 
 # ay-gateway
 gateway.release=github
