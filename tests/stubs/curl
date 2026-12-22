@@ -18,6 +18,25 @@ if [ "$stdin_cfg" = 1 ]; then
 		printf '%s\n' "$cfg" >"$STUB_STATE/curl-config.$n"
 	fi
 fi
+# a body posted from stdin (--data-binary @-), the install telemetry, is kept in
+# $STUB_STATE/post.N before the https refusal below; STUB_CURL_SLEEP makes that
+# request hang
+if [ "$stdin_cfg" = 0 ]; then
+	prev=""
+	for a in "$@"; do
+		if [ "$prev" = --data-binary ] && [ "$a" = @- ]; then
+			body=$(cat)
+			if [ -n "${STUB_STATE:-}" ]; then
+				n=$(find "$STUB_STATE" -maxdepth 1 -name 'post.*' 2>/dev/null | wc -l | tr -d ' ')
+				printf '%s' "$body" >"$STUB_STATE/.post.tmp.$$"
+				mv "$STUB_STATE/.post.tmp.$$" "$STUB_STATE/post.$n"
+			fi
+			[ -n "${STUB_CURL_SLEEP:-}" ] && sleep "$STUB_CURL_SLEEP"
+			break
+		fi
+		prev=$a
+	done
+fi
 # the suite never goes to the network: every release fixture is file://
 for a in "$@"; do
 	case "$a" in https://*)

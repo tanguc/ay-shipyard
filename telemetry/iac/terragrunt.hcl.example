@@ -1,0 +1,13 @@
+# copy into the infra repo as cloudflare/ay-shipyard-telemetry/terragrunt.hcl
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+inputs = {
+  account_id = "<account id, as in the other cloudflare modules>"
+
+  # one of the two endpoints (see README, Deploy)
+  workers_dev = false
+  hostname    = ""
+  zone_id     = ""
+}

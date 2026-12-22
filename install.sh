@@ -21,6 +21,9 @@ embedded_manifest() {
 # release, so every component lists all of them, empty when release=none.
 manifest_version=1
 
+# anonymous install stats (README: Telemetry); empty sends nothing
+telemetry.url=
+
 # ay-gateway
 gateway.release=github
 gateway.version=0.2.1
@@ -115,6 +118,8 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --purge                uninstall also removes config, credentials and data
   --use-sudo             allow sudo for a target outside your home that you cannot write
   --allow-root           run as root (files in HOME would become root-owned)
+  --no-telemetry         send no anonymous install stats (AY_TELEMETRY=0 or
+                         DO_NOT_TRACK=1 do the same)
   -h, --help             this help
 
 The ay CLI is in a private repository: its download uses GH_TOKEN (or GITHUB_TOKEN)
@@ -418,6 +423,7 @@ FORCE=0
 PURGE=0
 USE_SUDO=0
 ALLOW_ROOT=0
+NO_TELEMETRY=0
 
 need_arg() {
 	if [ "$2" -lt 2 ]; then
@@ -463,6 +469,7 @@ parse_args() {
 		--purge) PURGE=1 ;;
 		--use-sudo) USE_SUDO=1 ;;
 		--allow-root) ALLOW_ROOT=1 ;;
+		--no-telemetry) NO_TELEMETRY=1 ;;
 		-h | --help) usage; exit 0 ;;
 		*)
 			printf 'error: unknown argument: %s\n' "$1" >&2
@@ -575,6 +582,7 @@ MACOS=""
 on_exit() {
 	local code=$? p
 	trap - EXIT
+	telemetry_send "$code" || true
 	case "$code" in
 	0 | 2 | 3 | 130) ;;
 	*)
@@ -732,6 +740,137 @@ open_log() {
 	chmod 600 "$LOG_FILE"
 	LOG_OPEN=1
 	log_line "ay-shipyard $SHIPYARD_VERSION $CMD (components: ${COMPONENTS:-none})"
+}
+
+# --- telemetry --------------------------------------------------------------
+# one anonymous event per install, upgrade, uninstall or doctor run, posted to
+# telemetry.url from the manifest (README, Telemetry, lists every field). Each
+# value is cut down here to a fixed word or a plain version number, so no path,
+# name or message can reach the payload
+
+TELEMETRY_URL=""
+TELEMETRY_START=0
+# component=version list from the state file before the run
+TELEMETRY_PREV=""
+TELEMETRY_RELEASE_RE='^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$'
+TELEMETRY_MACOS_RE='^[0-9]{1,3}(\.[0-9]{1,3}){0,2}$'
+
+telemetry_on() {
+	[ "$NO_TELEMETRY" = 1 ] && return 1
+	[ "$DRY_RUN" = 1 ] && return 1
+	case "${AY_TELEMETRY:-}" in 0 | [Ff]alse | FALSE | [Nn]o | NO | [Oo]ff | OFF) return 1 ;; esac
+	case "${DO_NOT_TRACK:-}" in '' | 0 | [Ff]alse | FALSE) ;; *) return 1 ;; esac
+	case "$CMD" in install | uninstall | doctor) ;; *) return 1 ;; esac
+	case "$TELEMETRY_URL" in https://?*) ;; *) return 1 ;; esac
+	return 0
+}
+
+telemetry_notice() {
+	telemetry_on || return 0
+	printf 'ay-shipyard sends anonymous install stats: versions, macOS version, CPU type, result and duration, no IDs, names or paths.\n' >&2
+	printf 'Turn them off with --no-telemetry or AY_TELEMETRY=0 (DO_NOT_TRACK=1 works too).\n' >&2
+}
+
+telemetry_snapshot() {
+	local c have out=""
+	have=$(state_get components)
+	for c in gateway bulkhead logbook ay aybar; do
+		contains_word "$have" "$c" || continue
+		out="${out:+$out,}$c=$(state_get "$c.version")"
+	done
+	TELEMETRY_PREV=$out
+}
+
+# a release version as is, anything else (a build ahead of its tag, unknown) as other
+# shellcheck disable=SC2329 # runs from the EXIT trap
+telemetry_version() {
+	if [[ $1 =~ $TELEMETRY_RELEASE_RE ]]; then echo "$1"; else echo other; fi
+}
+
+# the step names the Worker accepts; labels and paths in step names stay out
+# shellcheck disable=SC2329 # runs from the EXIT trap
+telemetry_step() {
+	local c
+	case "$STEP" in
+	start | preflight | uninstall | doctor | done) echo "$STEP" ;;
+	"fetch "* | "install "*)
+		c=${STEP#* }
+		if contains_word "$ALL_COMPONENTS" "$c"; then echo "${STEP%% *}-$c"; else echo other; fi
+		;;
+	"gateway config") echo gateway-config ;;
+	"gateway service") echo gateway-service ;;
+	"restart gateway") echo restart-gateway ;;
+	"health check") echo health-check ;;
+	"logbook config") echo logbook-config ;;
+	PATH) echo path ;;
+	"remove leftovers") echo remove-leftovers ;;
+	"start "*) echo start-agent ;;
+	"stop "*) echo stop-agent ;;
+	"remove "*) echo remove-file ;;
+	*) echo other ;;
+	esac
+}
+
+# shellcheck disable=SC2329 # runs from the EXIT trap
+telemetry_duration() {
+	local s=$((SECONDS - TELEMETRY_START))
+	if [ "$s" -lt 10 ]; then echo 0-10s
+	elif [ "$s" -lt 30 ]; then echo 10-30s
+	elif [ "$s" -lt 60 ]; then echo 30-60s
+	elif [ "$s" -lt 120 ]; then echo 1-2m
+	elif [ "$s" -lt 300 ]; then echo 2-5m
+	elif [ "$s" -lt 600 ]; then echo 5-10m
+	else echo 10m+
+	fi
+}
+
+# telemetry_payload RESULT STEP: the JSON body, one line
+# shellcheck disable=SC2329 # runs from the EXIT trap
+telemetry_payload() {
+	local cmd=$CMD comps="" c v pair installer=dev macos=other arch=other
+	[ "$cmd" = install ] && [ -n "$TELEMETRY_PREV" ] && cmd=upgrade
+	if [ "$CMD" = install ]; then
+		for c in gateway bulkhead logbook ay aybar; do
+			contains_word "$COMPONENTS" "$c" || continue
+			contains_word "$SKIP_COMPONENTS" "$c" && continue
+			comps="${comps:+$comps,}\"$c\":\"$(telemetry_version "$(cvar TARGET "$c")")\""
+		done
+	else
+		for pair in $(printf '%s' "$TELEMETRY_PREV" | tr ',' ' '); do
+			c=${pair%%=*}
+			contains_word "$ALL_COMPONENTS" "$c" || continue
+			comps="${comps:+$comps,}\"$c\":\"$(telemetry_version "${pair#*=}")\""
+		done
+	fi
+	[[ $SHIPYARD_VERSION =~ $TELEMETRY_RELEASE_RE ]] && installer=$SHIPYARD_VERSION
+	[[ $MACOS =~ $TELEMETRY_MACOS_RE ]] && macos=$MACOS
+	case "$ARCH" in aarch64 | amd64) arch=$ARCH ;; esac
+	v=$(telemetry_duration)
+	printf '{"installer":"%s","command":"%s","components":{%s},"macos":"%s","arch":"%s","result":"%s","failed_step":"%s","duration":"%s"}\n' \
+		"$installer" "$cmd" "$comps" "$macos" "$arch" "$1" "$2" "$v"
+}
+
+# telemetry_send EXIT_CODE, from the EXIT trap. A usage error (2) or an
+# interrupt (130) sends nothing
+# shellcheck disable=SC2329 # runs from the EXIT trap
+telemetry_send() {
+	local result step="" json
+	telemetry_on || return 0
+	case "$1" in
+	0) result=ok ;;
+	2 | 130) return 0 ;;
+	*)
+		result=failed
+		step=$(telemetry_step)
+		;;
+	esac
+	has_cmd curl || return 0
+	json=$(telemetry_payload "$result" "$step") || return 0
+	# in the background, once, capped at 3 seconds: the run never waits for it
+	# and its outcome changes nothing. -q keeps ~/.curlrc out
+	(printf '%s' "$json" | curl -q -s -o /dev/null --max-time 3 --proto '=https' -A ay-shipyard \
+		-H 'Content-Type: application/json' --data-binary @- "$TELEMETRY_URL") </dev/null >/dev/null 2>&1 &
+	return 0
 }
 
 # --- file operations --------------------------------------------------------
@@ -2942,6 +3081,7 @@ doc_fail() {
 
 cmd_doctor() {
 	local kind path sha origin backup comp class extra cur key code v
+	step "doctor"
 	detect_platform
 	doc_ok "macOS $MACOS on $ARCH"
 	if [ ! -f "$INVENTORY" ]; then
@@ -3013,10 +3153,14 @@ cmd_doctor() {
 }
 
 main() {
+	TELEMETRY_START=$SECONDS
 	parse_args "$@"
 	load_manifest
+	TELEMETRY_URL=$(mf_get telemetry.url)
+	telemetry_notice
 	init_runtime
 	init_paths
+	telemetry_on && telemetry_snapshot
 	detect_platform
 	case "$CMD" in
 	install) cmd_install ;;

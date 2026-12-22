@@ -5,6 +5,9 @@
 # release, so every component lists all of them, empty when release=none.
 manifest_version=1
 
+# anonymous install stats (README: Telemetry); empty sends nothing
+telemetry.url=
+
 # ay-gateway
 gateway.release=github
 gateway.version=0.2.1

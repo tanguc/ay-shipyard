@@ -130,8 +130,42 @@ install.sh [install|uninstall|status|doctor] [options]
 | `--purge` | uninstall also removes configs, credentials and data |
 | `--use-sudo` | allow sudo for a target outside your home that you can't write |
 | `--allow-root` | run as root anyway |
+| `--no-telemetry` | send no anonymous install stats (see Telemetry) |
 
 Exit codes: 0 done, 1 failed while changing things (the state manifest lists what is there, `uninstall` removes it), 2 usage error, 3 refused before changing anything.
+
+## Telemetry
+
+ay-shipyard sends one anonymous event at the end of each `install`, `uninstall` and `doctor` run, so we can see which versions get installed and which steps fail. It says so on its first lines, before it does anything. `status`, `--dry-run`, a usage error (exit 2) and a run you interrupt send nothing.
+
+Turn it off with any of:
+
+- `--no-telemetry`
+- `AY_TELEMETRY=0` (also `false`, `no`, `off`)
+- `DO_NOT_TRACK=1` (any value but empty, `0` or `false`)
+
+The event goes to the `telemetry.url` in the manifest. That URL is empty for now, which sends nothing at all, until the endpoint exists. The request is a single `curl` POST over `https://` only, in the background, with a 3 second limit and no retry; it never delays or fails the run, and `~/.curlrc` is not read for it.
+
+The body is this JSON object and nothing else:
+
+| Field | Values |
+| --- | --- |
+| `installer` | the ay-shipyard version, `X.Y.Z`, or `dev` for an unreleased copy |
+| `command` | `install`, `upgrade` (an install over an earlier one), `uninstall` or `doctor` |
+| `components` | object of component name (`gateway`, `bulkhead`, `logbook`, `ay`, `aybar`) to version: for an install the components it installs, for uninstall and doctor the ones installed before the run. A version is `X.Y.Z`, or `other` for a build ahead of its tag or a version not known yet when the run stopped |
+| `macos` | the macOS version from `sw_vers`, such as `15.2`, or `other` |
+| `arch` | `aarch64`, `amd64` or `other` |
+| `result` | `ok` or `failed` |
+| `failed_step` | empty when `ok`; on failure one fixed step name such as `preflight`, `fetch-gateway`, `install-ay`, `health-check` or `remove-file`, never a message or a path. `doctor` failing its checks counts as `failed` at `doctor` |
+| `duration` | how long the run took: `0-10s`, `10-30s`, `30-60s`, `1-2m`, `2-5m`, `5-10m` or `10m+` |
+
+Example:
+
+```json
+{"installer":"0.4.0","command":"install","components":{"gateway":"0.2.1","bulkhead":"0.1.1"},"macos":"15.2","arch":"aarch64","result":"ok","failed_step":"","duration":"30-60s"}
+```
+
+No identifier of any kind is sent: no machine or install ID, no user or host name, no path, no error text. Every value is cut down to a fixed word or a plain version number before it's sent. The receiving end (`telemetry/`, a Cloudflare Worker) accepts only this exact shape, and stores it in Workers Analytics Engine without the client IP or any request header.
 
 ## Side effects
 
@@ -172,7 +206,7 @@ It asks on a terminal, adds it with `--modify-rc`, and with `--yes` alone only p
 
 **Builds.** Build mode runs `go build` (and Tuist and `xcodebuild` for AyBar) in your checkouts with your Go settings, so Go uses its usual build cache and module cache and keeps its local telemetry counters under `~/Library/Application Support/go`. The outputs go to a temp directory, never into the checkout, except for AyBar: Tuist generates its Xcode project inside the AyBar checkout. Go is not allowed to download a newer toolchain on its own: when the installed Go is older than a `go.mod` asks for, the installer stops and says so.
 
-**The gateway's own files.** At runtime ay-gateway creates `~/.ay-gateway/kv.db`, shadow copies of loaded plugins in `<plugins.dir>/.shadow/`, `$TMPDIR/ay-pluginhost/`, and, when the control panel is on, `~/.config/ay-gateway/static/management.html`. The installer turns the control panel off. The gateway contacts upstream services at startup (model catalogs, client version checks); that is the gateway's behavior, not the installer's. ay-shipyard itself sends nothing anywhere except the release downloads (and, for the private `ay`, the GitHub API or `gh` calls that fetch its release).
+**The gateway's own files.** At runtime ay-gateway creates `~/.ay-gateway/kv.db`, shadow copies of loaded plugins in `<plugins.dir>/.shadow/`, `$TMPDIR/ay-pluginhost/`, and, when the control panel is on, `~/.config/ay-gateway/static/management.html`. The installer turns the control panel off. The gateway contacts upstream services at startup (model catalogs, client version checks); that is the gateway's behavior, not the installer's. ay-shipyard itself sends nothing anywhere except the release downloads (and, for the private `ay`, the GitHub API or `gh` calls that fetch its release) and the one anonymous event described under Telemetry.
 
 ## Uninstall
 
