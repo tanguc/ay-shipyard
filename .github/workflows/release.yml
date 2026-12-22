@@ -1,0 +1,65 @@
+name: release
+
+# publishes install.sh, manifest.txt and checksums.txt for a tag the caller has
+# already pushed. A tag pushed with GITHUB_TOKEN starts no workflow, so the
+# callers run this one directly
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: release tag, already pushed
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+# not the shared "release" group: the caller holds it and a called workflow in
+# the same group would wait on itself
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Build assets and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists, not publishing again"
+            exit 0
+          fi
+          out="$(mktemp -d)"
+          # the published script reports its own version
+          sed "s/^SHIPYARD_VERSION=dev\$/SHIPYARD_VERSION=${TAG#v}/" install.sh >"$out/install.sh"
+          grep -q "^SHIPYARD_VERSION=${TAG#v}\$" "$out/install.sh"
+          bash -n "$out/install.sh"
+          cp manifest.txt "$out/manifest.txt"
+          (cd "$out" && sha256sum install.sh manifest.txt | sort -k2 >checksums.txt)
+
+          notes="$(mktemp)"
+          prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "${TAG}^" 2>/dev/null || true)"
+          {
+            echo "## Changes"
+            echo
+            git log --no-merges --reverse --format='- %s (%h)' "${prev:+$prev..}$TAG" | grep -Ev '^- (docs|test|chore|ci|style)(\(|:)' || true
+            echo
+            echo "## Install"
+            echo
+            echo '```sh'
+            echo "gh release download $TAG -R $GITHUB_REPOSITORY -p install.sh -p checksums.txt"
+            echo "shasum -a 256 -c --ignore-missing checksums.txt && bash install.sh"
+            echo '```'
+          } >"$notes"
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$notes" \
+            "$out/install.sh" "$out/manifest.txt" "$out/checksums.txt"

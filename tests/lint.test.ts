@@ -65,6 +65,14 @@ describe("script hygiene", () => {
     expect(mf).toMatch(/^gateway\.sha256\.amd64=[0-9a-f]{64}$/m);
   });
 
+  test("next-version.sh is executable and prints nothing or a vX.Y.Z tag", () => {
+    const p = join(ROOT, ".github/scripts/next-version.sh");
+    expect(statSync(p).mode & 0o111).not.toBe(0);
+    const r = Bun.spawnSync(["/bin/bash", p], { cwd: ROOT });
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout.toString()).toMatch(/^(v\d+\.\d+\.\d+\n)?$/);
+  });
+
   test("the script runs sudo only inside sudo_step", () => {
     const asCommand = (l: string) => /^\s*sudo\s/.test(l) || /(&&|\|\||;|\()\s*sudo\s/.test(l);
     const body = script.match(/\nsudo_step\(\) \{\n([\s\S]*?)\n\}\n/)![1];

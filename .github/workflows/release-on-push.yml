@@ -1,0 +1,83 @@
+name: release-on-push
+
+# every push to main is linted; when its commits since the last tag call for a
+# release (next-version.sh), the installer suite runs on macOS, the tag is
+# pushed and the release published
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Work out the next version
+        id: next
+        run: |
+          set -euo pipefail
+          git fetch --force --tags
+          if [[ -n "$(git tag --points-at HEAD --list 'v*')" ]]; then
+            echo "HEAD is already tagged, nothing to release"
+            exit 0
+          fi
+          tag="$(bash .github/scripts/next-version.sh)"
+          if [[ -z "$tag" ]]; then
+            echo "no release-worthy commit since the last tag"
+            exit 0
+          fi
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "$tag already exists, not releasing again"
+            exit 0
+          fi
+          echo "next release: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: plan
+    uses: ./.github/workflows/test.yml
+    with:
+      ref: ${{ github.sha }}
+      suite: ${{ needs.plan.outputs.tag != '' }}
+
+  tag:
+    needs: [plan, test]
+    if: needs.plan.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Push the tag
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "$TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG"
+
+  release:
+    needs: [plan, tag]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.plan.outputs.tag }}

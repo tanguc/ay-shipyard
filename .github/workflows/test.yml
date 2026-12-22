@@ -1,0 +1,75 @@
+name: test
+
+# called by release-on-push. lint runs on Linux; the
+# installer suite needs macOS (/bin/bash 3.2, plutil, ditto, xattr, Mach-O
+# fixtures), which bills 10x in a private repo, so callers only ask for it
+# before a release
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: commit to test
+        required: true
+        type: string
+      suite:
+        description: also run the installer suite on macOS
+        required: false
+        type: boolean
+        default: true
+      manifest-artifact:
+        description: artifact holding a rewritten manifest.txt and install.sh to test instead
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: '1.4.5'
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - if: inputs.manifest-artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.manifest-artifact }}
+      - name: Lint
+        run: |
+          set -euo pipefail
+          bash -n install.sh
+          shellcheck -s bash install.sh
+
+  suite:
+    if: inputs.suite
+    needs: lint
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          # next-version.sh in the lint tests reads tags
+          fetch-depth: 0
+          fetch-tags: true
+      - if: inputs.manifest-artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.manifest-artifact }}
+      # the fake gateway fixture is a small Go program built by the tests
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - name: Install bun
+        run: |
+          set -euo pipefail
+          curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}"
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      - name: Installer suite
+        run: bun test
