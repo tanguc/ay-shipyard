@@ -790,7 +790,7 @@ telemetry_version() {
 	if [[ $1 =~ $TELEMETRY_RELEASE_RE ]]; then echo "$1"; else echo other; fi
 }
 
-# the step names the Worker accepts; labels and paths in step names stay out
+# the step names the receiver accepts; labels and paths in step names stay out
 # shellcheck disable=SC2329 # runs from the EXIT trap
 telemetry_step() {
 	local c

@@ -223,7 +223,7 @@ describe("telemetry notice and send", () => {
     expect((await posts(sb)).length).toBe(1);
   });
 
-  test("every step name in install.sh maps to a step the Worker accepts", () => {
+  test("every step name in install.sh maps to a step the receiver accepts", () => {
     const script = readFileSync(INSTALL, "utf8");
     const fn = (name: string) => script.match(new RegExp(`\\n${name}\\(\\) \\{\\n[\\s\\S]*?\\n\\}\\n`))![0];
     const names = new Set<string>();
@@ -255,7 +255,7 @@ describe("telemetry docs", () => {
     expect(rows).toEqual([...KEYS]);
   });
 
-  test("the README example is a payload the Worker accepts", () => {
+  test("the README example is a payload the receiver accepts", () => {
     const ex = section.match(/```json\n(.*)\n```/)![1];
     expect(typeof validate(JSON.parse(ex))).toBe("object");
   });

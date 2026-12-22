@@ -1,5 +1,3 @@
 node_modules/
 tests/.cache/
 .tokensave/
-telemetry/dist/
-telemetry/iac/worker.mjs

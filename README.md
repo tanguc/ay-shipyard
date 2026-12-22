@@ -194,7 +194,7 @@ Example:
 {"installer":"0.4.0","command":"install","components":{"gateway":"0.2.1","bulkhead":"0.1.1"},"macos":"15.2","arch":"aarch64","result":"ok","failed_step":"","duration":"30-60s"}
 ```
 
-No identifier of any kind is sent: no machine or install ID, no user or host name, no path, no error text. Every value is cut down to a fixed word or a plain version number before it's sent. The receiving end (`telemetry/`, a Cloudflare Worker) accepts only this exact shape, and stores it in Workers Analytics Engine without the client IP or any request header.
+No identifier of any kind is sent: no machine or install ID, no user or host name, no path, no error text. Every value is cut down to a fixed word or a plain version number before it's sent. The receiver is self-hosted, run by the AyStack maintainer. It accepts only this exact shape (`telemetry/src/schema.ts` is the contract the tests check the installer against), and it stores no IP addresses or headers.
 
 ## Side effects
 
