@@ -6,6 +6,12 @@ It only holds a manifest (`manifest.txt`) that pins each component's version and
 
 macOS only, Apple Silicon and Intel. The script runs with the `/bin/bash` 3.2 that ships with macOS and needs nothing else from a fresh Mac for a release install.
 
+## Requirements
+
+- macOS on Apple Silicon or Intel. The gateway, the plugins and `ay` need macOS 12, Claude Code needs macOS 13, AyBar needs macOS 15 (on an older Mac a default install skips AyBar with a note).
+- Claude Code 2.1.354 or later, the first version with Opus 5.6 and Sonnet 5.6. `ay` refuses to start an older one. The installer offers to install or update it (see [Claude Code](#claude-code)).
+- No password manager and no secret store. The client key and the management key are generated on your Mac with `openssl` and kept in files only you can read (mode 0600).
+
 ## Quick start
 
 ```sh
@@ -31,7 +37,7 @@ Use `bash`, not `sh`: macOS's `sh` is bash in POSIX mode and works too, but a sy
 
 Then:
 
-1. Run the installer. At the end it asks `Sign in to an account now? [Y/n]`. Answer yes and `ay login` opens the browser, names the account from its email and writes it into the ay config. If you skip it, or there's no terminal, run `ay login` yourself later.
+1. Run the installer. If Claude Code is missing or too old it asks `Install Claude Code now? [Y/n]` (or `Update`). At the end it asks `Sign in to an account now? [Y/n]`. Answer yes and `ay login` opens the browser, names the account from its email and writes it into the ay config. If you skip it, or there's no terminal, run `ay login` yourself later.
 2. Run `ay`. The first Claude account you sign in is the default, so plain `ay` starts Claude Code on it, and `ay <name>` starts another account. If the installer added `~/.local/bin` to your `PATH`, open a new terminal first.
 
 No shell functions are needed: every profile also gets an `ay-<name>` command in `~/.local/bin` (`ay-gmail` runs `ay gmail`), made by `ay links` during the install and by `ay login` for each new account. If you want shell functions on top, run the installer with `--shell-functions`.
@@ -44,6 +50,19 @@ export ANTHROPIC_AUTH_TOKEN=<the key>
 ```
 
 `--no-login` skips the question. `--login claude` (or `codex`, `copilot`, `antigravity`) runs `ay login --provider <it> --yes` at the end without asking; it still opens the browser on this Mac. A failed `ay login` never fails the install: it says how to run it again.
+
+### Claude Code
+
+When `ay` is installed, the installer looks for `claude` on your `PATH` and in `~/.local/bin`, after its own files are in place and before the sign-in question. If it's there in version 2.1.354 or later, nothing happens. Otherwise, on a terminal, it asks:
+
+| Found | On Enter or `y` it runs |
+| --- | --- |
+| no `claude` | Anthropic's installer, `curl -fsSL https://claude.ai/install.sh \| bash` ([docs](https://code.claude.com/docs/en/setup)) |
+| an older version | `claude update` |
+
+`--yes` does it without asking. Without a terminal and without `--yes` it only prints the command, and `--no-claude-code` skips the whole step. It never uses npm or sudo. If the command fails, or the version is still too old afterwards, the install still succeeds and says what to run by hand; a Homebrew install of Claude Code updates with `brew upgrade claude-code`.
+
+`uninstall` never removes Claude Code, even when this step installed it. Anthropic's [setup page](https://code.claude.com/docs/en/setup#uninstall-claude-code) says how to.
 
 ### The ay CLI is private
 
@@ -151,7 +170,7 @@ Other prompts to expect: **Local Network**, the first time `archive-send` reache
 install.sh [install|uninstall|status|doctor] [options]
 ```
 
-`install` is the default. `status` lists what is installed and the state of each recorded LaunchAgent. `doctor` runs read-only checks: versions, PATH, LaunchAgents loaded, the gateway answering `/v1/models` with the client key, the management key file and the management API, plugin signatures, quarantine flags not approved yet, files that changed since install (a changed config is a warning, any other file a failure). Neither command writes anything, not even the log.
+`install` is the default. `status` lists what is installed and the state of each recorded LaunchAgent. `doctor` runs read-only checks: versions, Claude Code (a missing or old one is a warning), PATH, LaunchAgents loaded, the gateway answering `/v1/models` with the client key, the management key file and the management API, plugin signatures, quarantine flags not approved yet, files that changed since install (a changed config is a warning, any other file a failure). Neither command writes anything, not even the log.
 
 | Flag | Effect |
 | --- | --- |
@@ -165,9 +184,10 @@ install.sh [install|uninstall|status|doctor] [options]
 | `--prefix DIR` | binaries in `DIR/bin`, plugins in `DIR/share/ay-gateway/plugins`, default `~/.local`; remembered, and changing it needs an uninstall first |
 | `--logbook-receiver H` | `user@IP` of the logbook receiver |
 | `--dry-run` | print every action and change nothing: no download, no build, no file, no log, no launchctl call that changes state |
-| `--yes` | never prompt (no sign-in question either); confirms `--purge`; does not edit your shell rc file and never agrees to sudo |
+| `--yes` | never prompt (no sign-in question either); installs or updates Claude Code when needed; confirms `--purge`; does not edit your shell rc file and never agrees to sudo |
 | `--modify-rc` | add the PATH block to your shell rc file without asking |
 | `--shell-functions` | also put the `ay shell-init` line, which defines the ay shell functions, in that block; `ay`, `ay <name>` and the `ay-<name>` commands don't need them |
+| `--no-claude-code` | don't offer to install or update Claude Code |
 | `--no-login` | don't ask to sign in to an account at the end |
 | `--login PROVIDER` | at the end run `ay login --provider PROVIDER --yes` without asking; `claude`, `codex`, `copilot` or `antigravity` |
 | `--no-service` | write no LaunchAgents; the gateway is started by you |
@@ -291,7 +311,7 @@ command -v ay >/dev/null && eval "$(ay shell-init zsh)"
 
 **Builds.** Build mode runs `go build` (and Tuist and `xcodebuild` for AyBar) in your checkouts with your Go settings, so Go uses its usual build cache and module cache and keeps its local telemetry counters under `~/Library/Application Support/go`. The outputs go to a temp directory, never into the checkout, except for AyBar: Tuist generates its Xcode project inside the AyBar checkout. Go is not allowed to download a newer toolchain on its own: when the installed Go is older than a `go.mod` asks for, the installer stops and says so.
 
-**The gateway's own files.** At runtime ay-gateway creates `~/.ay-gateway/kv.db`, shadow copies of loaded plugins in `<plugins.dir>/.shadow/`, `$TMPDIR/ay-pluginhost/`, and, when the control panel is on, `~/.config/ay-gateway/static/management.html`. The installer turns the control panel off. The gateway contacts upstream services at startup (model catalogs, client version checks); that is the gateway's behavior, not the installer's. ay-shipyard itself sends nothing anywhere except the release downloads (and, for the private `ay`, the GitHub API or `gh` calls that fetch its release) and the one event described under Telemetry.
+**The gateway's own files.** At runtime ay-gateway creates `~/.ay-gateway/kv.db`, shadow copies of loaded plugins in `<plugins.dir>/.shadow/`, `$TMPDIR/ay-pluginhost/`, and, when the control panel is on, `~/.config/ay-gateway/static/management.html`. The installer turns the control panel off. The gateway contacts upstream services at startup (model catalogs, client version checks); that is the gateway's behavior, not the installer's. ay-shipyard itself sends nothing anywhere except the release downloads (and, for the private `ay`, the GitHub API or `gh` calls that fetch its release) and the one event described under Telemetry. Installing or updating Claude Code runs Anthropic's own tools, which download from Anthropic.
 
 ## Uninstall
 
@@ -307,6 +327,7 @@ Uninstall stops the agents, removes every file in the state manifest (newest fir
 - Configs and the auth dir are kept unless `--purge`. A kept gateway config still starts with the `# written by ay-shipyard` header, so a later install reuses it, with the same client key.
 - `--purge` deletes only what ay-shipyard created: an auth dir that existed before, or a config that was yours before `--adopt`, is left in place and reported.
 - Service logs the agents wrote are removed; other files in the log directories are kept unless `--purge`.
+- Claude Code is never removed, whoever installed it.
 - `$TMPDIR/ay-pluginhost` is left alone, even with `--purge`: every gateway of the same user shares it.
 
 ## Releases and automation
@@ -328,7 +349,7 @@ AY_SHIPYARD_E2E=1 bun test tests/e2e.test.ts
 AY_SHIPYARD_DENYLIST=~/.config/ay-shipyard/denylist bun test tests/lint.test.ts   # extra private patterns, one per line
 ```
 
-The suite is TypeScript under `bun test`. Every test runs `install.sh` with `/bin/bash` (3.2) as a subprocess, with `HOME` set to a fresh directory under `/tmp` and a PATH that starts with `tests/stubs/`. The stubs replace `launchctl`, `sudo`, `lsof`, `codesign`, `pgrep`, `go`, `gh`, `tuist`, `xcodebuild`, `xcode-select`, `diskutil`, and on demand `id`, `uname`, `sw_vers`, `sysctl` and `df`; `curl` and `xattr` pass through to the real tools and log their calls, and the `curl` stub keeps any config it reads on stdin so tests can check the token headers that never reach the command line. Every stub logs its arguments, and tests assert on that log: sudo never called, bootstrap after the plist exists, bootout before a plist is replaced. The `launchctl` stub keeps loaded jobs in the test's own directory and starts their programs, so a fake gateway (`tests/fake-gateway`, a small Go server built once into `tests/.cache`) really answers `/v1/models`. The login tests put a fake `ay` (`tests/fake-ay.sh`) in `~/.local/bin`, which logs its arguments and never signs in to anything. Release fixtures are real tarballs and zips for every component, with `checksums.txt` and `compat.txt`, served over `file://`, plus a copy laid out like the GitHub API for the private `ay`. The sudo, uninstall, rc file and sign-in prompts are answered on a pseudo terminal (`expect`). Many tests compare a snapshot of the whole temp HOME before and after.
+The suite is TypeScript under `bun test`. Every test runs `install.sh` with `/bin/bash` (3.2) as a subprocess, with `HOME` set to a fresh directory under `/tmp` and a PATH that starts with `tests/stubs/`. The stubs replace `claude`, `launchctl`, `sudo`, `lsof`, `codesign`, `pgrep`, `go`, `gh`, `tuist`, `xcodebuild`, `xcode-select`, `diskutil`, and on demand `id`, `uname`, `sw_vers`, `sysctl` and `df`; `curl` (which refuses `https://`) and `xattr` pass through to the real tools and log their calls, and the `curl` stub keeps any config it reads on stdin so tests can check the token headers that never reach the command line. Every stub logs its arguments, and tests assert on that log: sudo never called, bootstrap after the plist exists, bootout before a plist is replaced. The `launchctl` stub keeps loaded jobs in the test's own directory and starts their programs, so a fake gateway (`tests/fake-gateway`, a small Go server built once into `tests/.cache`) really answers `/v1/models`. The login tests put a fake `ay` (`tests/fake-ay.sh`) in `~/.local/bin`, which logs its arguments and never signs in to anything. Release fixtures are real tarballs and zips for every component, with `checksums.txt` and `compat.txt`, served over `file://`, plus a copy laid out like the GitHub API for the private `ay`. The sudo, uninstall, rc file and sign-in prompts are answered on a pseudo terminal (`expect`). Many tests compare a snapshot of the whole temp HOME before and after.
 
 Nothing in the suite touches the real HOME, real launchd, real sudo, `/Applications` (`AY_SHIPYARD_APPLICATIONS_DIR` points at a temp directory) or the ports 8317, 8319 and 8320.
 

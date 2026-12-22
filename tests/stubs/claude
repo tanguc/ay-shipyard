@@ -1,0 +1,20 @@
+#!/bin/bash
+# a Claude Code that is new enough, so installs have nothing to offer. The
+# version comes from $STUB_STATE/claude-version or STUB_CLAUDE_VERSION; update
+# writes STUB_CLAUDE_UPDATED there, or exits STUB_CLAUDE_UPDATE_EXIT
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+case "${1:-}" in
+--version)
+	if [ -f "${STUB_STATE:-/nonexistent}/claude-version" ]; then
+		cat "$STUB_STATE/claude-version"
+	else
+		echo "${STUB_CLAUDE_VERSION-2.1.400 (Claude Code)}"
+	fi
+	;;
+update)
+	[ -z "${STUB_CLAUDE_UPDATED:-}" ] || echo "$STUB_CLAUDE_UPDATED" >"$STUB_STATE/claude-version"
+	exit "${STUB_CLAUDE_UPDATE_EXIT:-0}"
+	;;
+*) exit 64 ;;
+esac

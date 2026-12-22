@@ -116,6 +116,7 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --no-login             do not offer to sign in to an account at the end
   --login PROVIDER       at the end run ay login --provider PROVIDER without asking
                          (claude, codex, copilot or antigravity; opens the browser)
+  --no-claude-code       do not offer to install or update Claude Code
   --no-service           do not write or load LaunchAgents
   --adopt                take over an existing install not made by ay-shipyard
                          (backs it up first; uninstall restores it)
@@ -425,6 +426,7 @@ MODIFY_RC=0
 SHELL_FUNCTIONS=0
 NO_LOGIN=0
 LOGIN_PROVIDER=""
+NO_CLAUDE_CODE=0
 NO_SERVICE=0
 ADOPT=0
 FORCE=0
@@ -479,6 +481,7 @@ parse_args() {
 		--no-login) NO_LOGIN=1 ;;
 		--login) need_arg "$1" $#; LOGIN_PROVIDER=$2; shift ;;
 		--login=*) LOGIN_PROVIDER=${1#*=} ;;
+		--no-claude-code) NO_CLAUDE_CODE=1 ;;
 		--no-service) NO_SERVICE=1 ;;
 		--adopt) ADOPT=1 ;;
 		--force) FORCE=1 ;;
@@ -543,6 +546,10 @@ parse_args() {
 	fi
 	if { [ -n "$LOGIN_PROVIDER" ] || [ "$NO_LOGIN" = 1 ]; } && [ "$CMD" != install ]; then
 		printf 'error: --login and --no-login only apply to install\n' >&2
+		exit 2
+	fi
+	if [ "$NO_CLAUDE_CODE" = 1 ] && [ "$CMD" != install ]; then
+		printf 'error: --no-claude-code only applies to install\n' >&2
 		exit 2
 	fi
 	return 0
@@ -3344,6 +3351,120 @@ run_ay_login() {
 	return 0
 }
 
+# Claude Code, which ay starts. The oldest version must match ay's own minimum
+CLAUDE_MIN=2.1.354
+CLAUDE_MIN_MACOS=13.0
+CLAUDE_INSTALL_URL=https://claude.ai/install.sh
+CLAUDE_INSTALL_CMD="curl -fsSL $CLAUDE_INSTALL_URL | bash"
+CLAUDE_PATH=""
+CLAUDE_VERSION=""
+
+# sets CLAUDE_PATH (empty: not found) and CLAUDE_VERSION (empty: not readable).
+# Claude Code's installer puts it in ~/.local/bin, which may not be on PATH yet
+find_claude() {
+	local out
+	CLAUDE_VERSION=""
+	CLAUDE_PATH=$(type -P claude || true)
+	if [ -z "$CLAUDE_PATH" ] && [ -x "$HOME/.local/bin/claude" ]; then
+		CLAUDE_PATH="$HOME/.local/bin/claude"
+	fi
+	[ -n "$CLAUDE_PATH" ] || return 0
+	out=$("$CLAUDE_PATH" --version </dev/null 2>/dev/null || true)
+	if [[ $out =~ ^v?([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+		CLAUDE_VERSION=${BASH_REMATCH[1]}
+	fi
+}
+
+claude_current() {
+	[ -n "$CLAUDE_VERSION" ] && version_ge "$CLAUDE_VERSION" "$CLAUDE_MIN"
+}
+
+# Anthropic's installer, saved to a file first so a cut download never runs
+run_claude_installer() {
+	local f="$TMP_ROOT/claude-install.sh"
+	curl -fsSL --proto '=https' --proto-redir '=https' -o "$f" "$CLAUDE_INSTALL_URL" || return 1
+	bash "$f" </dev/null
+}
+
+# offers to install or update Claude Code. It never fails the install and never
+# uses sudo; uninstall leaves Claude Code alone, so nothing goes in the inventory
+offer_claude_code() {
+	local answer="" question how doing rc=0
+	[ "$NO_CLAUDE_CODE" = 0 ] || return 0
+	ay_present || return 0
+	find_claude
+	if [ -z "$CLAUDE_PATH" ]; then
+		question="Install Claude Code now?"
+		how=$CLAUDE_INSTALL_CMD
+		doing="install Claude Code"
+		say "Claude Code is not installed; ay needs version $CLAUDE_MIN or later"
+	elif [ -z "$CLAUDE_VERSION" ]; then
+		warn "cannot tell the version of $CLAUDE_PATH; ay needs Claude Code $CLAUDE_MIN or later"
+		return 0
+	elif ! claude_current; then
+		question="Update Claude Code now?"
+		how="claude update"
+		doing="update Claude Code"
+		say "Claude Code $CLAUDE_VERSION is too old; ay needs version $CLAUDE_MIN or later"
+	else
+		return 0
+	fi
+	if ! version_ge "$MACOS" "$CLAUDE_MIN_MACOS"; then
+		say "Claude Code needs macOS $CLAUDE_MIN_MACOS or later (this Mac runs $MACOS)"
+		return 0
+	fi
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "$doing: $how"
+		return 0
+	fi
+	if [ "$YES" != 1 ]; then
+		if can_prompt; then
+			printf '%s [Y/n] ' "$question" >/dev/tty
+			IFS= read -r answer </dev/tty || answer=n
+		else
+			answer=n
+		fi
+		case "$answer" in
+		'' | y | Y | yes | YES | Yes) ;;
+		*)
+			say "To $doing, run: $how"
+			return 0
+			;;
+		esac
+	fi
+	log_line "$doing: $how"
+	# Ctrl-C ends the command, not the installer
+	trap ':' INT
+	if [ -z "$CLAUDE_PATH" ]; then
+		run_claude_installer || rc=$?
+	else
+		"$CLAUDE_PATH" update </dev/null || rc=$?
+	fi
+	trap 'exit 130' INT
+	find_claude
+	if claude_current; then
+		say "Claude Code $CLAUDE_VERSION is ready"
+		# for BIN_DIR itself the PATH step has spoken already
+		case ":${PATH:-}:$BIN_DIR:" in *":${CLAUDE_PATH%/*}:"*) ;; *)
+			say "It is in ${CLAUDE_PATH%/*}, which is not on your PATH: add that directory in your shell startup file"
+			;;
+		esac
+		return 0
+	fi
+	if [ "$rc" != 0 ]; then
+		warn "could not $doing (exit $rc). ay-shipyard's own install is complete"
+	elif [ -n "$CLAUDE_VERSION" ]; then
+		warn "Claude Code is still $CLAUDE_VERSION. ay-shipyard's own install is complete"
+	else
+		warn "Claude Code still does not answer --version. ay-shipyard's own install is complete"
+	fi
+	say "To $doing by hand, run: $how"
+	if [ "$how" = "claude update" ]; then
+		say "(a Homebrew install updates with: brew upgrade claude-code)"
+	fi
+	return 0
+}
+
 # the last thing install does: sign in to an account with the ay it just installed
 offer_login() {
 	local answer=""
@@ -3483,6 +3604,7 @@ cmd_install() {
 	apply_path
 	STEP="done"
 	print_summary
+	offer_claude_code
 	offer_login
 }
 
@@ -3805,11 +3927,26 @@ doc_fail() {
 	DOC_FAIL=1
 }
 
+# only a warning: Claude Code is not ay-shipyard's to fix, and ay itself refuses
+doctor_claude_code() {
+	find_claude
+	if [ -z "$CLAUDE_PATH" ]; then
+		doc_warn "Claude Code is not installed; ay needs $CLAUDE_MIN or later. Install it with: $CLAUDE_INSTALL_CMD"
+	elif [ -z "$CLAUDE_VERSION" ]; then
+		doc_warn "cannot tell the version of $CLAUDE_PATH; ay needs Claude Code $CLAUDE_MIN or later"
+	elif claude_current; then
+		doc_ok "Claude Code $CLAUDE_VERSION ($CLAUDE_PATH)"
+	else
+		doc_warn "Claude Code $CLAUDE_VERSION is too old; ay needs $CLAUDE_MIN or later. Update it with: claude update"
+	fi
+}
+
 cmd_doctor() {
 	local kind path sha origin backup comp class extra cur key code v
 	step "doctor"
 	detect_platform
 	doc_ok "macOS $MACOS on $ARCH"
+	doctor_claude_code
 	if [ ! -f "$INVENTORY" ]; then
 		doc_warn "ay-shipyard has not installed anything for this user"
 		return 0

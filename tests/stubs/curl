@@ -37,6 +37,17 @@ if [ "$stdin_cfg" = 0 ]; then
 		prev=$a
 	done
 fi
+# Anthropic's Claude Code installer is a script of the test
+for a in "$@"; do
+	if [ "$a" = https://claude.ai/install.sh ] && [ -n "${STUB_CLAUDE_INSTALLER:-}" ]; then
+		prev=""
+		for b in "$@"; do
+			[ "$prev" = -o ] && exec /bin/cp "$STUB_CLAUDE_INSTALLER" "$b"
+			prev=$b
+		done
+		exec /bin/cat "$STUB_CLAUDE_INSTALLER"
+	fi
+done
 # the suite never goes to the network: every release fixture is file://
 for a in "$@"; do
 	case "$a" in https://*)
