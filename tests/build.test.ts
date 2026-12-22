@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { diffSnapshots, fileMode, makeSources, Releases, Sandbox, writeManifest } from "./helpers";
 
@@ -200,6 +200,16 @@ describe("AyBar", () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain("skipping AyBar");
     expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);
+  });
+
+  test("a checkout still named aybar, from before the rename, is found", () => {
+    const sb = box();
+    const src = makeSources(join(sb.root, "src"));
+    renameSync(join(src, "ay-bar"), join(src, "aybar"));
+    const r = sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src]);
+    expect(r.code).toBe(0);
+    expect(sb.callsOf("tuist")[0]).toContain(`${src}/aybar\t`);
+    expect(existsSync(join(sb.apps, "AyBar.app/Contents/Info.plist"))).toBe(true);
   });
 
   test("an app with the wrong bundle id is not installed", () => {

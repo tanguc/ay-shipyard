@@ -262,7 +262,7 @@ export function alive(pid: number): boolean {
 
 export type Shas = Record<string, string>;
 
-const REPO: Record<string, string> = { gateway: "ay-gateway", bulkhead: "ay-bulkhead", logbook: "ay-logbook", ay: "ay", aybar: "aybar" };
+const REPO: Record<string, string> = { gateway: "ay-gateway", bulkhead: "ay-bulkhead", logbook: "ay-logbook", ay: "ay", aybar: "ay-bar" };
 
 // files at the top level of each component's archive, per the release contract
 const MEMBERS: Record<string, string[]> = {
@@ -512,8 +512,8 @@ export function makeSources(
     "cmd/ay/main.go": "package main\n",
   });
   gitRepo(join(parent, "ay"), null);
-  files(join(parent, "aybar"), { "Tuist.swift": "// fixture\n", "README.md": "fixture\n" });
-  gitRepo(join(parent, "aybar"), "v0.1.0");
+  files(join(parent, "ay-bar"), { "Tuist.swift": "// fixture\n", "README.md": "fixture\n" });
+  gitRepo(join(parent, "ay-bar"), "v0.1.0");
   return parent;
 }
 

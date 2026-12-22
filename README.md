@@ -1,6 +1,6 @@
 # ay-shipyard
 
-Installer for AyStack on macOS. One `install.sh` downloads the whole stack from the GitHub releases of each component ([ay-gateway](https://github.com/tanguc/ay-gateway), ay-bulkhead, ay-logbook, the ay CLI and AyBar), puts it in your home directory, keeps a record of every file it writes, and can take all of it out again.
+Installer for AyStack on macOS. One `install.sh` downloads the whole stack from the GitHub releases of each component ([ay-gateway](https://github.com/tanguc/ay-gateway), ay-bulkhead, ay-logbook, the ay CLI and [AyBar](https://github.com/tanguc/ay-bar)), puts it in your home directory, keeps a record of every file it writes, and can take all of it out again.
 
 It only holds a manifest (`manifest.txt`) that pins each component's version and SHA-256 checksums. Each component keeps its own repository and releases; a daily job here moves the manifest to their latest releases.
 
@@ -51,13 +51,13 @@ With neither, a default install skips `ay` with a note and installs the rest; `-
 | ay-bulkhead | `bulkhead` | `~/.local/share/ay-gateway/plugins/darwin/<arch>/account-scope.dylib` |
 | ay-logbook | `logbook` | `archive.dylib` next to the other plugins, `~/.local/bin/archive-{write,send,usage}`, `~/.config/llm-archive/archive.yaml`, LaunchAgents `com.tanguc.ay-logbook-writer` and `com.tanguc.ay-logbook-sender` |
 | ay CLI | `ay` | `~/.local/bin/ay`, `~/.config/ay/config.yaml` |
-| AyBar | `aybar` | `/Applications/AyBar.app`, or `~/Applications/AyBar.app` (see sudo below) |
+| AyBar | `aybar` (or `ay-bar`, its repository name) | `/Applications/AyBar.app`, or `~/Applications/AyBar.app` (see sudo below) |
 
 ### Release mode and build mode
 
 **Release mode** (`--source release`, the default) downloads every component that has a release in the manifest. Without `--components` that is the whole stack: gateway, bulkhead, logbook (installed but not started, see below), ay and AyBar. A component whose manifest entry says `release=none` is left out of the default set, and naming it in `--components` stops the run unless a checkout is given for it.
 
-**Build mode** (`--source build --src-dir DIR`) builds everything from local checkouts (`DIR/ay-gateway`, `DIR/ay-bulkhead`, `DIR/ay-logbook`, `DIR/ay`, `DIR/aybar`), with `gateway,bulkhead,ay` as the default set. AyBar needs Xcode and Tuist and is skipped with a message when they're missing.
+**Build mode** (`--source build --src-dir DIR`) builds everything from local checkouts (`DIR/ay-gateway`, `DIR/ay-bulkhead`, `DIR/ay-logbook`, `DIR/ay`, `DIR/ay-bar`, or `DIR/aybar` for a checkout made before the rename), with `gateway,bulkhead,ay` as the default set. AyBar needs Xcode and Tuist and is skipped with a message when they're missing.
 
 The two mix: in release mode, `--src NAME=PATH` builds that one component from a checkout even though it has a release, and `--src-dir` fills in components without a release (and adds `gateway,bulkhead,ay` to the default set).
 
@@ -114,7 +114,7 @@ install.sh [install|uninstall|status|doctor] [options]
 | --- | --- |
 | `--components LIST` | comma-separated subset of `gateway,bulkhead,logbook,aybar,ay`; installed in that order whatever the order given |
 | `--source release\|build` | `release` (default): components with a release are downloaded, the others built from checkouts. `build`: everything from checkouts |
-| `--src-dir DIR` | parent of the checkouts: `DIR/ay-gateway`, `DIR/ay-bulkhead`, `DIR/ay-logbook`, `DIR/ay`, `DIR/aybar` |
+| `--src-dir DIR` | parent of the checkouts: `DIR/ay-gateway`, `DIR/ay-bulkhead`, `DIR/ay-logbook`, `DIR/ay`, `DIR/ay-bar` (or `DIR/aybar`) |
 | `--src NAME=PATH` | build one component from this checkout, even when it has a release; repeatable, wins over `--src-dir` |
 | `--release-base-url URL` | a mirror of the releases, laid out as `URL/<repo>/v<version>/<asset>` (for example `URL/ay-gateway/v0.2.1/checksums.txt`); `https://` or `file://`. The private `ay` comes from the mirror too, without a token |
 | `--manifest FILE` | a component manifest instead of the one built into the script |

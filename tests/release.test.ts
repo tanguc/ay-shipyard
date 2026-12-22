@@ -276,7 +276,7 @@ describe("private ay", () => {
   // no mirror: every component comes from its own release_base, ay through the API
   function privateSpec(): StackSpec {
     const spec = fullSpec();
-    for (const [c, repo] of Object.entries({ gateway: "ay-gateway", bulkhead: "ay-bulkhead", logbook: "ay-logbook", ay: "ay", aybar: "aybar" })) {
+    for (const [c, repo] of Object.entries({ gateway: "ay-gateway", bulkhead: "ay-bulkhead", logbook: "ay-logbook", ay: "ay", aybar: "ay-bar" })) {
       spec[c].base = `${rel.url()}/${repo}`;
     }
     spec.ay.api = rel.api("ay", "0.1.0");
@@ -361,6 +361,14 @@ describe("AyBar from a release", () => {
   function bar(sb: Sandbox, ...more: string[]): string[] {
     return inst(sb, manifest(sb), "--components", "aybar", ...more);
   }
+
+  test("ay-bar, the repository name, also selects it", () => {
+    const sb = box();
+    const r = sb.run(inst(sb, manifest(sb), "--components", "ay-bar"));
+    expect(r.code).toBe(0);
+    expect(existsSync(join(sb.apps, "AyBar.app/Contents/Info.plist"))).toBe(true);
+    expect(sb.run(["status"]).out).toMatch(/components: aybar\s*$/m);
+  });
 
   test("with --yes and an /Applications it can't write it goes to ~/Applications without sudo", () => {
     const sb = box();

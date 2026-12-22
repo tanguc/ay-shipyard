@@ -43,7 +43,7 @@ function release(dir: string, repo: string, tag: string, opts: { compat?: string
   const d = join(dir, repo, tag);
   mkdirSync(d, { recursive: true });
   const names =
-    repo === "aybar" ? [`AyBar_${v}_darwin_universal.zip`] : ["aarch64", "amd64"].map((a) => `${repo}_${v}_darwin_${a}.tar.gz`);
+    repo === "ay-bar" ? [`AyBar_${v}_darwin_universal.zip`] : ["aarch64", "amd64"].map((a) => `${repo}_${v}_darwin_${a}.tar.gz`);
   const files: Record<string, string> = {};
   for (const n of names) if (!opts.skip?.includes(n)) files[n] = `${n}\n`;
   if (opts.compat) files["compat.txt"] = `gateway=${opts.compat}\ngo=go1.26.10\n`;
@@ -56,7 +56,7 @@ function release(dir: string, repo: string, tag: string, opts: { compat?: string
 }
 
 function shaOf(repo: string, v: string, arch: string): string {
-  const n = repo === "aybar" ? `AyBar_${v}_darwin_universal.zip` : `${repo}_${v}_darwin_${arch}.tar.gz`;
+  const n = repo === "ay-bar" ? `AyBar_${v}_darwin_universal.zip` : `${repo}_${v}_darwin_${arch}.tar.gz`;
   return sha(`${n}\n`);
 }
 
@@ -67,7 +67,7 @@ describe("manifest cascade", () => {
     release(f, "ay-bulkhead", "v0.2.0", { compat: "v0.3.0" });
     release(f, "ay-logbook", "v0.1.1", { compat: "0.3.0" });
     release(f, "ay", "v0.1.0");
-    release(f, "aybar", "v0.1.0");
+    release(f, "ay-bar", "v0.1.0");
     const r = await cascade(base(), new FixtureSource(f));
     expect(r.warnings).toEqual([]);
     expect(get(r.text, "gateway.version")).toBe("0.3.0");
@@ -77,7 +77,7 @@ describe("manifest cascade", () => {
     expect(get(r.text, "bulkhead.gateway")).toBe("0.3.0");
     expect(get(r.text, "logbook.sha256.aarch64")).toBe(shaOf("ay-logbook", "0.1.1", "aarch64"));
     expect(get(r.text, "ay.version")).toBe("0.1.0");
-    expect(get(r.text, "aybar.sha256.universal")).toBe(shaOf("aybar", "0.1.0", "universal"));
+    expect(get(r.text, "aybar.sha256.universal")).toBe(shaOf("ay-bar", "0.1.0", "universal"));
     expect(commitMessage(r.changes)).toBe(
       "fix(manifest): gateway 0.3.0, bulkhead 0.2.0 (new), logbook 0.1.1 (new), aybar 0.1.0 (new), ay 0.1.0 (new)",
     );
@@ -128,7 +128,7 @@ describe("manifest cascade", () => {
 
   test("nothing new changes nothing", async () => {
     const f = tmp();
-    release(f, "aybar", "v0.1.0");
+    release(f, "ay-bar", "v0.1.0");
     const once = await cascade(base(), new FixtureSource(f));
     const twice = await cascade(once.text, new FixtureSource(f));
     expect(twice.text).toBe(once.text);
@@ -137,7 +137,7 @@ describe("manifest cascade", () => {
 
   test("re-uploaded assets with the same version are reported as a checksum change", async () => {
     const f = tmp();
-    release(f, "aybar", "v0.1.0");
+    release(f, "ay-bar", "v0.1.0");
     let t = (await cascade(base(), new FixtureSource(f))).text;
     t = set(t, "aybar.sha256.universal", "c".repeat(64));
     const r = await cascade(t, new FixtureSource(f));

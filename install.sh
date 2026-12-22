@@ -60,9 +60,9 @@ logbook.min_macos=12.0
 # AyBar menu bar app, one universal zip
 aybar.release=github
 aybar.version=0.1.0
-aybar.repo=https://github.com/tanguc/aybar
-aybar.src_name=aybar
-aybar.release_base=https://github.com/tanguc/aybar/releases/download
+aybar.repo=https://github.com/tanguc/ay-bar
+aybar.src_name=ay-bar
+aybar.release_base=https://github.com/tanguc/ay-bar/releases/download
 aybar.asset=AyBar_{version}_darwin_{arch}.zip
 aybar.arch=universal
 aybar.sha256.universal=dceccd031f8eb7683eb7165d1f51c856c4545784ab42e101bb7f6ed9d3620847
@@ -97,7 +97,7 @@ usage: install.sh [install|uninstall|status|doctor] [options]
                          built from checkouts. build: everything built from checkouts
   --src-dir DIR          parent of local checkouts (DIR/ay-gateway, DIR/ay-bulkhead, ...)
   --src NAME=PATH        build one component from this checkout even when it has a
-                         release, e.g. --src aybar=~/code/aybar
+                         release, e.g. --src aybar=~/code/ay-bar
   --release-base-url URL release mirror laid out as URL/<repo>/v<version>/<asset>
                          (https:// or file://)
   --manifest FILE        component manifest to use instead of the built-in one
@@ -444,7 +444,7 @@ parse_args() {
 		--source=*) SOURCE=${1#*=} ;;
 		--src-dir) need_arg "$1" $#; SRC_DIR=$2; shift ;;
 		--src-dir=*) SRC_DIR=${1#*=} ;;
-		--src) need_arg "$1" $#; SRC_OVERRIDES="${SRC_OVERRIDES}$2
+		--src) need_arg "$1" $#; SRC_OVERRIDES="${SRC_OVERRIDES}${2/#ay-bar=/aybar=}
 "; shift ;;
 		--release-base-url) need_arg "$1" $#; RELEASE_BASE_URL=$2; shift ;;
 		--release-base-url=*) RELEASE_BASE_URL=${1#*=} ;;
@@ -542,13 +542,16 @@ default_components() {
 resolve_components() {
 	local list c out="" IFS=,
 	[ -n "$OPT_COMPONENTS" ] || DEFAULTED=1
-	list=${OPT_COMPONENTS:-$(default_components)}
-	for c in $list; do
+	list=""
+	for c in ${OPT_COMPONENTS:-$(default_components)}; do
 		[ -z "$c" ] && continue
+		# the AyBar repository is tanguc/ay-bar; its component keeps the old name
+		[ "$c" = ay-bar ] && c=aybar
 		if ! contains_word "$ALL_COMPONENTS" "$c"; then
 			printf 'error: unknown component: %s (known: %s)\n' "$c" "$ALL_COMPONENTS" >&2
 			exit 2
 		fi
+		list="${list:+$list,}$c"
 	done
 	# fixed order: the gateway first, plugins next, apps last
 	for c in gateway bulkhead logbook ay aybar; do
@@ -1062,6 +1065,8 @@ src_for() {
 	if [ -n "$SRC_DIR" ]; then
 		name=$(mf_get "$comp.src_name")
 		p="${SRC_DIR/#\~/$HOME}/$name"
+		# checkouts made before the AyBar repository became ay-bar
+		[ -d "$p" ] || [ "$comp" != aybar ] || p="${SRC_DIR/#\~/$HOME}/aybar"
 		if [ -d "$p" ]; then
 			printf '%s\n' "$p"
 			return 0
