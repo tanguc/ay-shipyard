@@ -9,48 +9,77 @@
 set -eu
 set -o pipefail
 
-SHIPYARD_VERSION=0.1.0
+# the release workflow stamps the tag here in the published copy
+SHIPYARD_VERSION=dev
 
 embedded_manifest() {
 	cat <<'AY_SHIPYARD_MANIFEST'
 # ay-shipyard component manifest: key=value, one per line, # starts a comment.
 # install.sh carries a copy of this file (embedded_manifest) so curl | bash needs
-# nothing else; tests check that both stay identical.
+# nothing else; tests check that both stay identical. The manifest cascade rewrites
+# the release, version, sha256 and gateway lines from each component's latest
+# release, so every component lists all of them, empty when release=none.
 manifest_version=1
 
-# ay-gateway: release assets exist for macOS
-gateway.version=0.2.0
+# ay-gateway
+gateway.release=github
+gateway.version=0.2.1
 gateway.repo=https://github.com/tanguc/ay-gateway
 gateway.src_name=ay-gateway
 gateway.release_base=https://github.com/tanguc/ay-gateway/releases/download
 gateway.asset=ay-gateway_{version}_darwin_{arch}.tar.gz
-gateway.sha256.aarch64=8f2195ab328302f5685ef7bc7bbe752c1186516c04d7c76792566a88ca22eb01
-gateway.sha256.amd64=6b5ce9f0a9495c7a1cbe6b910258f5c9ed64b59e12ae0996205858401763dc31
+gateway.sha256.aarch64=cb79612c4c21ba264f99217dd99df6eba2363489cf11a018b5949c8f400df67d
+gateway.sha256.amd64=166a3210cdd3ea75445a03ec1265bd0ed8bc2c5fb846ac409323eb6bafbbd14d
 gateway.min_macos=12.0
 gateway.port=8317
 
-# ay-bulkhead: gateway plugin account-scope, built from source
+# ay-bulkhead: gateway plugin account-scope; gateway= is the gateway it was built for
+bulkhead.release=github
+bulkhead.version=0.1.1
 bulkhead.repo=https://github.com/tanguc/ay-bulkhead
 bulkhead.src_name=ay-bulkhead
-bulkhead.release=none
+bulkhead.release_base=https://github.com/tanguc/ay-bulkhead/releases/download
+bulkhead.asset=ay-bulkhead_{version}_darwin_{arch}.tar.gz
+bulkhead.sha256.aarch64=a548a32ad6e365a2ca6b36de77c602f63d67b12d848c54bbe5afc420e72edf4e
+bulkhead.sha256.amd64=2fd8e1aef9d58d9a830bb15ef7bd8ffa320343be632199c70d997c63f6241c98
+bulkhead.gateway=0.2.1
 bulkhead.min_macos=12.0
 
 # ay-logbook: gateway plugin archive plus writer, sender and usage tools
+logbook.release=github
+logbook.version=0.1.1
 logbook.repo=https://github.com/tanguc/ay-logbook
 logbook.src_name=ay-logbook
-logbook.release=none
+logbook.release_base=https://github.com/tanguc/ay-logbook/releases/download
+logbook.asset=ay-logbook_{version}_darwin_{arch}.tar.gz
+logbook.sha256.aarch64=b4b49b7c423e721c969998ee0c1d3956207ad66025b8dac72e2e6db66100532c
+logbook.sha256.amd64=e5d5ad95af7e0b77d9c080da369f5a897134d4d449312f9b00ed3a2eb1e2c157
+logbook.gateway=0.2.1
 logbook.min_macos=12.0
 
-# AyBar menu bar app
+# AyBar menu bar app, one universal zip
+aybar.release=github
+aybar.version=0.1.0
 aybar.repo=https://github.com/tanguc/aybar
 aybar.src_name=aybar
-aybar.release=none
+aybar.release_base=https://github.com/tanguc/aybar/releases/download
+aybar.asset=AyBar_{version}_darwin_{arch}.zip
+aybar.arch=universal
+aybar.sha256.universal=dceccd031f8eb7683eb7165d1f51c856c4545784ab42e101bb7f6ed9d3620847
 aybar.bundle_id=com.tanguc.aybar
 aybar.min_macos=15.0
 
-# ay CLI, not published yet
+# ay CLI; private repository, so downloads need GH_TOKEN or a signed-in gh
+ay.release=github
+ay.version=0.1.0
+ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
-ay.release=none
+ay.private=1
+ay.api=https://api.github.com/repos/tanguc/ay
+ay.release_base=https://github.com/tanguc/ay/releases/download
+ay.asset=ay_{version}_darwin_{arch}.tar.gz
+ay.sha256.aarch64=63ee87c876c7bfeb00b620d7800822e3536b71cc51adf0c29950582fc032fc30
+ay.sha256.amd64=4eb65c1d7145962ee375a0e97f95567665413dcae1dfd346f7c46b49e421b5f5
 ay.min_macos=12.0
 ay.claude_models.opus=claude-opus-5-5
 ay.claude_models.sonnet=claude-sonnet-5-5
@@ -62,20 +91,22 @@ usage() {
 	cat <<'EOF'
 usage: install.sh [install|uninstall|status|doctor] [options]
 
-  --components LIST      gateway,bulkhead,logbook,aybar,ay (default gateway,bulkhead,ay
-                         with --src-dir, gateway alone without)
-  --source release|build release: ay-gateway from its GitHub release, the rest built
-                         from source. build: everything built from source
+  --components LIST      gateway,bulkhead,logbook,aybar,ay (default: every component
+                         with a release; with --src-dir also gateway,bulkhead,ay)
+  --source release|build release: components with a release are downloaded, the rest
+                         built from checkouts. build: everything built from checkouts
   --src-dir DIR          parent of local checkouts (DIR/ay-gateway, DIR/ay-bulkhead, ...)
-  --src NAME=PATH        checkout for one component, e.g. --src aybar=~/code/aybar
-  --release-base-url URL where release assets live (https:// or file://)
+  --src NAME=PATH        build one component from this checkout even when it has a
+                         release, e.g. --src aybar=~/code/aybar
+  --release-base-url URL release mirror laid out as URL/<repo>/v<version>/<asset>
+                         (https:// or file://)
   --manifest FILE        component manifest to use instead of the built-in one
   --port N               gateway port (default 8317)
   --prefix DIR           binaries in DIR/bin, plugins in DIR/share (default ~/.local)
   --logbook-receiver H   user@IP of the ay-logbook receiver; without it logbook is
                          installed but not configured
   --dry-run              print every action, change nothing
-  --yes                  non-interactive; answers yes to confirmations
+  --yes                  non-interactive; answers yes to confirmations, never to sudo
   --modify-rc            add the PATH block to the shell rc file without asking
   --no-service           do not write or load LaunchAgents
   --adopt                take over an existing install not made by ay-shipyard
@@ -85,6 +116,9 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --use-sudo             allow sudo for a target outside your home that you cannot write
   --allow-root           run as root (files in HOME would become root-owned)
   -h, --help             this help
+
+The ay CLI is in a private repository: its download uses GH_TOKEN (or GITHUB_TOKEN)
+when set, otherwise gh when it is installed and signed in.
 EOF
 }
 
@@ -477,22 +511,38 @@ parse_args() {
 }
 
 ALL_COMPONENTS="gateway,bulkhead,logbook,aybar,ay"
-DEFAULT_COMPONENTS="gateway,bulkhead,ay"
-# only ay-gateway publishes release assets today: without checkouts the
-# default set shrinks to what a plain release install can deliver
-RELEASE_ONLY_DEFAULT="gateway"
+BUILD_DEFAULT="gateway,bulkhead,ay"
 COMPONENTS=""
+# 1 when the user named no components: a default component that cannot be
+# installed here is skipped with a note instead of stopping the run
+DEFAULTED=0
 
+has_release() {
+	local r
+	r=$(mf_get "$1.release")
+	[ -n "$r" ] && [ "$r" != none ]
+}
+
+# release mode: every component with a release, plus the checkout defaults when
+# --src-dir is given; build mode: the checkout defaults
 default_components() {
-	if [ -n "$SRC_DIR" ] || [ "$SOURCE" = build ]; then
-		printf '%s' "$DEFAULT_COMPONENTS"
-	else
-		printf '%s' "$RELEASE_ONLY_DEFAULT"
+	local c out=""
+	if [ "$SOURCE" = build ]; then
+		printf '%s' "$BUILD_DEFAULT"
+		return 0
 	fi
+	for c in gateway bulkhead logbook ay aybar; do
+		if has_release "$c" || { [ -n "$SRC_DIR" ] && contains_word "$BUILD_DEFAULT" "$c"; }; then
+			out="${out:+$out,}$c"
+		fi
+	done
+	printf '%s' "$out"
 }
 
 resolve_components() {
-	local list=${OPT_COMPONENTS:-$(default_components)} c out="" IFS=,
+	local list c out="" IFS=,
+	[ -n "$OPT_COMPONENTS" ] || DEFAULTED=1
+	list=${OPT_COMPONENTS:-$(default_components)}
 	for c in $list; do
 		[ -z "$c" ] && continue
 		if ! contains_word "$ALL_COMPONENTS" "$c"; then
@@ -851,18 +901,22 @@ put_file() {
 	return 0
 }
 
-strip_quarantine() {
-	local p=$1
-	local listing=""
+QUARANTINED=""
+
+# the installer never removes the quarantine flag: macOS gets to ask, and the user
+# approves in System Settings. Files downloaded by curl carry no flag, so usually
+# nothing is asked; a flag only comes along when the archive itself holds one.
+note_quarantine() {
+	local p=$1 name=$2 found=0
 	if [ -d "$p" ]; then
-		listing=$(xattr -r -l "$p" 2>/dev/null || true)
+		case "$(xattr -r -l "$p" 2>/dev/null || true)" in *com.apple.quarantine*) found=1 ;; esac
+	elif xattr -p com.apple.quarantine "$p" >/dev/null 2>&1; then
+		found=1
 	fi
-	if xattr -p com.apple.quarantine "$p" >/dev/null 2>&1 || grep -q com.apple.quarantine <<<"$listing"; then
-		xattr -r -d com.apple.quarantine "$p" 2>/dev/null || true
-		log_line "removed quarantine from $p"
-	fi
-	if xattr -p com.apple.quarantine "$p" >/dev/null 2>&1; then
-		die "cannot remove the quarantine flag from $p"
+	if [ "$found" = 1 ]; then
+		QUARANTINED="${QUARANTINED}${name}
+"
+		log_line "$name carries a quarantine flag, left as is"
 	fi
 	return 0
 }
@@ -992,12 +1046,17 @@ check_plugin_dir() {
 
 # --- build helpers ----------------------------------------------------------
 
+# checkout named with --src NAME=PATH
+src_override() {
+	local line
+	line=$(printf '%s' "$SRC_OVERRIDES" | awk -F= -v c="$1" '$1 == c { v = substr($0, length(c) + 2) } END { print v }')
+	[ -n "$line" ] || return 1
+	printf '%s\n' "${line/#\~/$HOME}"
+}
+
 src_for() {
-	local comp=$1 name line p
-	line=$(printf '%s' "$SRC_OVERRIDES" | awk -F= -v c="$comp" '$1 == c { v = substr($0, length(c) + 2) } END { print v }')
-	if [ -n "$line" ]; then
-		p=${line/#\~/$HOME}
-		printf '%s\n' "$p"
+	local comp=$1 name p
+	if src_override "$comp"; then
 		return 0
 	fi
 	if [ -n "$SRC_DIR" ]; then
@@ -1077,18 +1136,46 @@ GW_SOURCE=""
 GW_FETCH=0
 SKIP_COMPONENTS=""
 AYBAR_DEST=""
+# shellcheck disable=SC2034 # some are only read through cvar
+MODE_gateway="" MODE_bulkhead="" MODE_logbook="" MODE_ay="" MODE_aybar=""
+TARGET_gateway="" TARGET_bulkhead="" TARGET_logbook="" TARGET_ay="" TARGET_aybar=""
+# shellcheck disable=SC2034
+FETCH_gateway=0 FETCH_bulkhead=0 FETCH_logbook=0 FETCH_ay=0 FETCH_aybar=0
+STAGED_bulkhead="" STAGED_logbook="" STAGED_ay=""
+# shellcheck disable=SC2034
+COMPAT_bulkhead="" COMPAT_logbook=""
 
 add_error() {
 	PREFLIGHT_ERRORS="${PREFLIGHT_ERRORS}  - $*
 "
 }
 
+# per-component values, read with cvar: MODE_<c> release|build, TARGET_<c> the
+# version to install, FETCH_<c> 1 when it has to be downloaded or built,
+# STAGED_<c> the temp dir holding its files, COMPAT_<c> the gateway a plugin is for
+cvar() {
+	local n="$1_$2"
+	printf '%s\n' "${!n:-}"
+}
+
 comp_source() {
-	# release when the component has release assets and --source release
-	if [ "$SOURCE" = release ] && [ "$(mf_get "$1.release")" != none ]; then
+	# release when the component has a release and --source release, unless
+	# --src NAME=PATH names a checkout for it
+	if [ "$SOURCE" = release ] && has_release "$1" && ! src_override "$1" >/dev/null; then
 		echo release
 	else
 		echo build
+	fi
+}
+
+# skip_or_error COMP TEXT: a component the user didn't name is skipped with a
+# note; one they named stops the run
+skip_or_error() {
+	if [ "$DEFAULTED" = 1 ] && [ "$1" != gateway ]; then
+		say "skipping $1, it $2"
+		SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}$1"
+	else
+		add_error "$1 $2"
 	fi
 }
 
@@ -1097,8 +1184,10 @@ check_macos() {
 	min=$(mf_get "$comp.min_macos")
 	[ -n "$min" ] || return 0
 	if ! version_ge "$MACOS" "$min"; then
-		add_error "$comp needs macOS $min or later (this Mac runs $MACOS)"
+		skip_or_error "$comp" "needs macOS $min or later (this Mac runs $MACOS)"
+		return 1
 	fi
+	return 0
 }
 
 check_go() {
@@ -1120,25 +1209,85 @@ check_go() {
 	return 0
 }
 
-plan_gateway() {
-	local src cur_ver cur_src bin_rec bin_cur
-	GW_SOURCE=$(comp_source gateway)
-	check_macos gateway
-	if [ "$GW_SOURCE" = release ]; then
-		GW_TARGET_VERSION=$(mf_get gateway.version)
-		GW_BASE_VERSION=$GW_TARGET_VERSION
-		cur_ver=$(state_get gateway.version)
-		cur_src=$(state_get gateway.source)
-		bin_rec=$(inv_field "$BIN_DIR/ay-gateway" 3 || true)
-		bin_cur=""
-		[ -f "$BIN_DIR/ay-gateway" ] && bin_cur=$(sha256_of "$BIN_DIR/ay-gateway")
-		if [ "$cur_ver" = "$GW_TARGET_VERSION" ] && [ "$cur_src" = release ] && [ -n "$bin_rec" ] && [ "$bin_rec" = "$bin_cur" ]; then
-			GW_FETCH=0
-		else
-			GW_FETCH=1
+asset_arch() {
+	local a
+	a=$(mf_get "$1.arch")
+	printf '%s\n' "${a:-$ARCH}"
+}
+
+asset_name() {
+	# asset_name COMP VERSION
+	mf_get "$1.asset" | sed -e "s/{version}/$2/g" -e "s/{arch}/$(asset_arch "$1")/g"
+}
+
+repo_slug() {
+	mf_get "$1.repo" | sed -n 's#^https://github\.com/\([^/]*/[^/]*\)$#\1#p'
+}
+
+# a private repository's assets come through the API or gh; a mirror needs neither
+private_release() {
+	[ "$(mf_get "$1.private")" = 1 ] && [ -z "$RELEASE_BASE_URL" ]
+}
+
+gh_token() {
+	printf '%s' "${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+}
+
+PRIVATE_VIA=""
+
+private_access() {
+	if [ -n "$(gh_token)" ]; then
+		PRIVATE_VIA=token
+	elif has_cmd gh && gh auth status --hostname github.com </dev/null >/dev/null 2>&1; then
+		PRIVATE_VIA=gh
+	else
+		return 1
+	fi
+	return 0
+}
+
+# plan_release COMP FILE...: FILE are the installed paths the release provides;
+# nothing is downloaded when the version is installed and those files are intact
+plan_release() {
+	local comp=$1 ver f rec fetch=0
+	shift
+	ver=$(mf_get "$comp.version")
+	if [ -z "$ver" ]; then
+		add_error "$comp: the manifest marks a release but names no version"
+		return 1
+	fi
+	if [ -z "$(mf_get "$comp.sha256.$(asset_arch "$comp")")" ] && [ -z "$RELEASE_BASE_URL" ]; then
+		add_error "the manifest pins no checksum for $comp on $(asset_arch "$comp")"
+		return 1
+	fi
+	if private_release "$comp" && ! private_access; then
+		skip_or_error "$comp" "is in the private repository $(repo_slug "$comp"): set GH_TOKEN to a token that can read it, sign in with 'gh auth login', or build it from a checkout with --src $comp=PATH"
+		return 1
+	fi
+	printf -v "TARGET_$comp" '%s' "$ver"
+	printf -v "MODE_$comp" '%s' release
+	if [ "$(state_get "$comp.version")" != "$ver" ] || [ "$(state_get "$comp.source")" != release ]; then
+		fetch=1
+	fi
+	for f in "$@"; do
+		rec=$(inv_field "$f" 3 || true)
+		if [ -z "$rec" ] || [ ! -e "$f" ] || [ "$(any_sha "$f")" != "$rec" ]; then
+			fetch=1
 		fi
-		if [ -z "$(mf_get "gateway.sha256.$ARCH")" ] && [ -z "$RELEASE_BASE_URL" ]; then
-			add_error "the manifest pins no checksum for ay-gateway on $ARCH"
+	done
+	printf -v "FETCH_$comp" '%s' "$fetch"
+	return 0
+}
+
+plan_gateway() {
+	local src
+	GW_SOURCE=$(comp_source gateway)
+	check_macos gateway || true
+	if [ "$GW_SOURCE" = release ]; then
+		if plan_release gateway "$BIN_DIR/ay-gateway"; then
+			GW_TARGET_VERSION=$TARGET_gateway
+			GW_BASE_VERSION=$GW_TARGET_VERSION
+			GW_FETCH=$FETCH_gateway
 		fi
 	else
 		if ! src=$(src_for gateway); then
@@ -1166,12 +1315,17 @@ gateway_base_for_plugins() {
 	fi
 }
 
+need_gateway() {
+	if ! contains_word "$COMPONENTS" gateway && [ -z "$(state_get gateway.version)" ]; then
+		add_error "$1 is a gateway plugin: install the gateway too (--components gateway,$1)"
+		return 1
+	fi
+	return 0
+}
+
 check_plugin_pin() {
 	local comp=$1 src=$2 pin base
-	if ! contains_word "$COMPONENTS" gateway && [ -z "$(state_get gateway.version)" ]; then
-		add_error "$comp is a gateway plugin: install the gateway too (--components gateway,$comp)"
-		return 0
-	fi
+	need_gateway "$comp" || return 0
 	if has_gateway_replace "$src"; then
 		add_error "$comp in $src builds against a local ay-gateway (replace directive or go.work), so its gateway version cannot be checked; remove it or build without ay-shipyard"
 		return 0
@@ -1184,13 +1338,41 @@ check_plugin_pin() {
 		add_error "$comp: cannot tell which ay-gateway version is installed (no release tag in the gateway checkout?)"
 	elif [ "$pin" != "$base" ]; then
 		add_error "$comp is pinned to ay-gateway $pin in its go.mod but the gateway is $base; plugins must be built against the gateway they run in. Check out a $comp release made for $base, or install gateway $pin"
+	else
+		printf -v "COMPAT_$comp" '%s' "$pin"
 	fi
+}
+
+# the manifest says which gateway a plugin release was built for, so a mismatch
+# is caught before any download; compat.txt in the release is checked again later
+check_plugin_release() {
+	local comp=$1 want base
+	need_gateway "$comp" || return 0
+	want=$(mf_get "$comp.gateway" | sed 's/^v//')
+	base=$(gateway_base_for_plugins)
+	if [ -n "$want" ] && [ -n "$base" ] && [ "$want" != "$base" ]; then
+		add_error "$comp $(cvar TARGET "$comp") is built for ay-gateway $want but the gateway is $base; plugins must be built against the gateway they run in. Install gateway $want, or a manifest whose $comp release is built for $base"
+	fi
+}
+
+# a gateway upgrade must not leave behind a plugin built for the old one
+check_installed_plugins() {
+	local p rec
+	contains_word "$COMPONENTS" gateway || return 0
+	[ -n "$GW_BASE_VERSION" ] || return 0
+	for p in bulkhead logbook; do
+		contains_word "$COMPONENTS" "$p" && continue
+		contains_word "$(state_get components)" "$p" || continue
+		rec=$(state_get "$p.gateway")
+		if [ -n "$rec" ] && [ "$rec" != "$GW_BASE_VERSION" ]; then
+			add_error "the installed $p is built for ay-gateway $rec, which gateway $GW_BASE_VERSION can't load; add $p to --components to update it as well"
+		fi
+	done
 }
 
 plan_go_component() {
 	# plan_go_component COMP CHECKFILE
 	local comp=$1 check=$2 src
-	check_macos "$comp"
 	if ! src=$(src_for "$comp"); then
 		add_error "$comp has no release assets and no source checkout; pass --src-dir DIR (with DIR/$(mf_get "$comp.src_name")) or --src $comp=PATH"
 		return 1
@@ -1200,11 +1382,18 @@ plan_go_component() {
 		return 1
 	fi
 	check_go "$comp" "$src" || true
+	printf -v "MODE_$comp" '%s' build
+	printf -v "TARGET_$comp" '%s' "$(git_version "$src")"
+	printf -v "FETCH_$comp" '%s' 1
 	return 0
 }
 
 plan_bulkhead() {
-	if plan_go_component bulkhead scope.go; then
+	check_macos bulkhead || return 0
+	if [ "$(comp_source bulkhead)" = release ]; then
+		plan_release bulkhead "$PLUGIN_ARCH_DIR/account-scope.dylib" || return 0
+		check_plugin_release bulkhead
+	elif plan_go_component bulkhead scope.go; then
 		check_plugin_pin bulkhead "$(src_for bulkhead)"
 	fi
 	check_target "$PLUGIN_ARCH_DIR/account-scope.dylib" "account-scope plugin"
@@ -1213,7 +1402,11 @@ plan_bulkhead() {
 
 plan_logbook() {
 	local b
-	if plan_go_component logbook cmd/archive-plugin; then
+	check_macos logbook || return 0
+	if [ "$(comp_source logbook)" = release ]; then
+		plan_release logbook "$PLUGIN_ARCH_DIR/archive.dylib" "$BIN_DIR/archive-write" "$BIN_DIR/archive-send" "$BIN_DIR/archive-usage" || return 0
+		check_plugin_release logbook
+	elif plan_go_component logbook cmd/archive-plugin; then
 		check_plugin_pin logbook "$(src_for logbook)"
 	fi
 	check_target "$PLUGIN_ARCH_DIR/archive.dylib" "archive plugin"
@@ -1232,38 +1425,37 @@ plan_logbook() {
 }
 
 plan_ay() {
-	plan_go_component ay cmd/ay || true
+	check_macos ay || return 0
+	if [ "$(comp_source ay)" = release ]; then
+		plan_release ay "$BIN_DIR/ay" || return 0
+	else
+		plan_go_component ay cmd/ay || true
+	fi
 	check_target "$BIN_DIR/ay" "ay binary"
 	check_config_target "$AY_CONFIG" "ay config"
 }
 
-plan_aybar() {
-	local src devdir dest
-	check_macos aybar
-	if ! src=$(src_for aybar); then
-		say "skipping AyBar: no source checkout (pass --src aybar=PATH); it has no release assets yet"
-		SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
-		return 0
-	fi
-	if ! has_cmd tuist || ! devdir=$(developer_dir_env) || ! has_cmd xcodebuild; then
-		say "skipping AyBar: building it needs Xcode and Tuist (brew install tuist)"
-		SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
-		return 0
-	fi
-	# keep a previous ay-shipyard install where it is
-	dest=""
-	local p
+# where AyBar goes: where an earlier run put it, else /Applications when it is
+# writable or sudo is allowed, else ~/Applications. On a terminal the user is
+# asked once whether sudo may copy it into /Applications.
+aybar_dest() {
+	local p dest=""
 	for p in "$APPS_DIR/AyBar.app" "$USER_APPS_DIR/AyBar.app"; do
 		if inv_get "$p" >/dev/null; then
 			dest=$p
 		fi
 	done
-	if [ -z "$dest" ]; then
-		if [ -w "$APPS_DIR" ]; then
+	if [ -z "$dest" ] && [ -w "$APPS_DIR" ]; then
+		dest="$APPS_DIR/AyBar.app"
+	fi
+	if [ -z "$dest" ] || [ "$dest" = "$APPS_DIR/AyBar.app" ]; then
+		if [ ! -w "$APPS_DIR" ] && [ "$USE_SUDO" != 1 ] && [ "$DRY_RUN" != 1 ] && [ "$YES" != 1 ] &&
+			ask_yes_no "$APPS_DIR is not writable by you. Copy AyBar there with sudo? sudo asks for your password once, for that one copy. Answer n to put it in $USER_APPS_DIR instead."; then
+			USE_SUDO=1
+		fi
+		if [ -w "$APPS_DIR" ] || [ "$USE_SUDO" = 1 ]; then
 			dest="$APPS_DIR/AyBar.app"
-		elif [ "$USE_SUDO" = 1 ]; then
-			dest="$APPS_DIR/AyBar.app"
-		else
+		elif [ -z "$dest" ]; then
 			say "$APPS_DIR is not writable by you; AyBar goes to $USER_APPS_DIR instead (--use-sudo installs it in $APPS_DIR)"
 			dest="$USER_APPS_DIR/AyBar.app"
 			if [ -e "$APPS_DIR/AyBar.app" ]; then
@@ -1272,12 +1464,37 @@ plan_aybar() {
 		fi
 	fi
 	AYBAR_DEST=$dest
-	if [ -e "$dest" ]; then
-		if pgrep -x AyBar >/dev/null 2>&1; then
-			add_error "AyBar is running; quit it before ay-shipyard replaces $dest"
+}
+
+plan_aybar() {
+	local src
+	check_macos aybar || return 0
+	if [ "$(comp_source aybar)" = build ]; then
+		if ! src=$(src_for aybar); then
+			if [ "$SOURCE" = build ]; then
+				say "skipping AyBar: no source checkout (pass --src aybar=PATH)"
+			else
+				say "skipping AyBar: the manifest has no AyBar release and there is no checkout (pass --src aybar=PATH)"
+			fi
+			SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
+			return 0
 		fi
+		if ! has_cmd tuist || ! developer_dir_env >/dev/null || ! has_cmd xcodebuild; then
+			say "skipping AyBar: building it needs Xcode and Tuist (brew install tuist)"
+			SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
+			return 0
+		fi
+		MODE_aybar=build
+		FETCH_aybar=1
+		aybar_dest
+	else
+		aybar_dest
+		plan_release aybar "$AYBAR_DEST" || return 0
 	fi
-	check_target "$dest" "AyBar.app"
+	if [ -e "$AYBAR_DEST" ] && [ "$FETCH_aybar" = 1 ] && pgrep -x AyBar >/dev/null 2>&1; then
+		add_error "AyBar is running; quit it before ay-shipyard replaces $AYBAR_DEST"
+	fi
+	check_target "$AYBAR_DEST" "AyBar.app"
 }
 
 plan_install() {
@@ -1294,6 +1511,7 @@ plan_install() {
 		aybar) plan_aybar ;;
 		esac
 	done
+	check_installed_plugins
 	if is_external "$HOME"; then
 		warn "HOME is on an external volume; LaunchAgents may be denied access to it at login"
 	elif is_external "$BIN_DIR"; then
@@ -1336,38 +1554,160 @@ download() {
 	mv -f "$out.part" "$out"
 }
 
-fetch_gateway_release() {
-	local ver=$GW_TARGET_VERSION base asset dir expected actual pin bad
-	base=${RELEASE_BASE_URL:-$(mf_get gateway.release_base)}
-	base=${base%/}
-	asset=$(mf_get gateway.asset | sed -e "s/{version}/$ver/g" -e "s/{arch}/$ARCH/g")
-	dir="$STAGE/gateway"
-	if [ "$DRY_RUN" = 1 ]; then
-		dry "download $base/v$ver/checksums.txt and $asset, verify SHA-256"
+# curl for the GitHub API; the token goes in a config on stdin so it never shows
+# up in the process list
+curl_token() {
+	local accept=$1
+	shift
+	printf 'header = "Authorization: Bearer %s"\nheader = "Accept: %s"\nheader = "X-GitHub-Api-Version: 2022-11-28"\n' "$(gh_token)" "$accept" |
+		curl -fsSL --proto '=https,file' --proto-redir '=https' --retry 2 -K - "$@"
+}
+
+api_get() {
+	local comp=$1 ver=$2 file=$3 out=$4 api json i=0 name id="" slug
+	api=$(mf_get "$comp.api")
+	api=${api%/}
+	slug=$(repo_slug "$comp")
+	json="$(dirname "$out")/release.json"
+	if [ ! -f "$json" ]; then
+		log_line "read release v$ver of $slug through the API"
+		if ! curl_token application/vnd.github+json -o "$json" "$api/releases/tags/v$ver"; then
+			rm -f "$json"
+			die "cannot read release v$ver of $slug with GH_TOKEN; check that the token can read that repository"
+		fi
+	fi
+	while name=$(plutil -extract "assets.$i.name" raw -o - "$json" 2>/dev/null); do
+		if [ "$name" = "$file" ]; then
+			id=$(plutil -extract "assets.$i.id" raw -o - "$json")
+			break
+		fi
+		i=$((i + 1))
+	done
+	[ -n "$id" ] || die "release v$ver of $slug has no $file"
+	log_line "download $file of $slug v$ver (asset $id)"
+	rm -f "$out.part"
+	if ! curl_token application/octet-stream -o "$out.part" "$api/releases/assets/$id"; then
+		rm -f "$out.part"
+		die "download failed (interrupted or not found): $file of $slug v$ver"
+	fi
+	mv -f "$out.part" "$out"
+}
+
+gh_get() {
+	local comp=$1 ver=$2 file=$3 out=$4 dir slug
+	slug=$(repo_slug "$comp")
+	dir="$(dirname "$out")/gh"
+	mkdir -p "$dir"
+	log_line "gh release download v$ver -R $slug -p $file"
+	if ! gh release download "v$ver" -R "$slug" -p "$file" -D "$dir" --clobber </dev/null >/dev/null 2>&1 || [ ! -f "$dir/$file" ]; then
+		die "gh could not download $file of $slug v$ver"
+	fi
+	mv -f "$dir/$file" "$out"
+}
+
+# release_get COMP VERSION FILE OUT: one file of a release, from the mirror, the
+# public download URL, or for a private repository the API or gh
+release_get() {
+	local comp=$1 ver=$2 file=$3 out=$4 base
+	if private_release "$comp"; then
+		if [ "$PRIVATE_VIA" = gh ]; then
+			gh_get "$comp" "$ver" "$file" "$out"
+		else
+			api_get "$comp" "$ver" "$file" "$out"
+		fi
 		return 0
 	fi
+	if [ -n "$RELEASE_BASE_URL" ]; then
+		base="${RELEASE_BASE_URL%/}/$(mf_get "$comp.src_name")"
+	else
+		base=$(mf_get "$comp.release_base")
+		base=${base%/}
+	fi
+	download "$base/v$ver/$file" "$out"
+}
+
+checksum_for() {
+	awk -v a="$2" '$2 == a || $2 == "*" a { print $1; exit }' "$1"
+}
+
+fetch_checksums() {
+	local comp=$1 dir="$STAGE/$1"
+	[ -f "$dir/checksums.txt" ] && return 0
 	mkdir -p "$dir/x"
-	download "$base/v$ver/checksums.txt" "$dir/checksums.txt"
-	download "$base/v$ver/$asset" "$dir/$asset"
-	expected=$(awk -v a="$asset" '$2 == a || $2 == "*" a { print $1; exit }' "$dir/checksums.txt")
+	release_get "$comp" "$(cvar TARGET "$comp")" checksums.txt "$dir/checksums.txt"
+}
+
+# a plugin release names the gateway it was built for in compat.txt
+check_compat() {
+	local comp=$1 ver dir got want sum
+	ver=$(cvar TARGET "$comp")
+	want=$(gateway_base_for_plugins)
+	dir="$STAGE/$comp"
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "check that compat.txt of $comp $ver names ay-gateway $want"
+		return 0
+	fi
+	fetch_checksums "$comp"
+	release_get "$comp" "$ver" compat.txt "$dir/compat.txt"
+	sum=$(checksum_for "$dir/checksums.txt" compat.txt)
+	if [ -n "$sum" ] && [ "$sum" != "$(sha256_of "$dir/compat.txt")" ]; then
+		die "checksum mismatch for compat.txt of $comp $ver. Nothing was installed"
+	fi
+	got=$(awk -F= '$1 == "gateway" { print $2; exit }' "$dir/compat.txt" | tr -d '\r ' | sed 's/^v//')
+	[ -n "$got" ] || refuse "compat.txt of $comp $ver names no gateway version. Nothing was installed"
+	if [ "$got" != "$want" ]; then
+		refuse "$comp $ver was built against ay-gateway $got (its compat.txt) but the gateway is $want; plugins must be built against the gateway they run in. Nothing was installed"
+	fi
+	printf -v "COMPAT_$comp" '%s' "$got"
+}
+
+# fetch_release COMP [MEMBER...]: download and check the asset, unpack it into
+# $STAGE/COMP/x (only MEMBER for a tar archive)
+fetch_release() {
+	local comp=$1 ver asset dir expected actual pin bad list
+	shift
+	ver=$(cvar TARGET "$comp")
+	asset=$(asset_name "$comp" "$ver")
+	dir="$STAGE/$comp"
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "download $comp $ver: checksums.txt and $asset, verify SHA-256"
+		return 0
+	fi
+	fetch_checksums "$comp"
+	release_get "$comp" "$ver" "$asset" "$dir/$asset"
+	expected=$(checksum_for "$dir/checksums.txt" "$asset")
 	[ -n "$expected" ] || die "checksums.txt has no entry for $asset"
 	actual=$(sha256_of "$dir/$asset")
 	if [ "$actual" != "$expected" ]; then
 		die "checksum mismatch for $asset: expected $expected, got $actual. Nothing was installed"
 	fi
-	pin=$(mf_get "gateway.sha256.$ARCH")
+	pin=$(mf_get "$comp.sha256.$(asset_arch "$comp")")
 	if [ -n "$pin" ] && [ "$pin" != "$actual" ]; then
 		die "checksum of $asset does not match the one pinned in the manifest ($pin). Nothing was installed"
 	fi
 	say "verified $asset (sha256 $actual)"
-	bad=$(tar -tzf "$dir/$asset" | awk '/^\// || /(^|\/)\.\.(\/|$)/ { print; exit }')
-	[ -z "$bad" ] || die "$asset contains an unsafe path: $bad"
-	tar -xzf "$dir/$asset" -C "$dir/x" ay-gateway || die "cannot unpack $asset"
-	[ -f "$dir/x/ay-gateway" ] || die "$asset has no ay-gateway binary"
-	check_macho "$dir/x/ay-gateway"
-	strip_quarantine "$dir/x/ay-gateway"
-	chmod 755 "$dir/x/ay-gateway"
-	GW_STAGED="$dir/x/ay-gateway"
+	case "$asset" in
+	*.zip)
+		list=$(zipinfo -1 "$dir/$asset" 2>/dev/null) || die "$asset is not a valid zip archive"
+		bad=$(printf '%s\n' "$list" | awk '/^\// || /(^|\/)\.\.(\/|$)/ { print; exit }')
+		[ -z "$bad" ] || die "$asset contains an unsafe path: $bad"
+		ditto -x -k "$dir/$asset" "$dir/x" || die "cannot unpack $asset"
+		;;
+	*)
+		bad=$(tar -tzf "$dir/$asset" | awk '/^\// || /(^|\/)\.\.(\/|$)/ { print; exit }')
+		[ -z "$bad" ] || die "$asset contains an unsafe path: $bad"
+		tar -xzf "$dir/$asset" -C "$dir/x" "$@" 2>/dev/null || die "cannot unpack $asset, or it lacks one of: $*"
+		;;
+	esac
+	printf -v "STAGED_$comp" '%s' "$dir/x"
+}
+
+# a binary or dylib from a release: a regular Mach-O file for this CPU
+release_file() {
+	local p="$STAGE/$1/x/$2"
+	[ -f "$p" ] && [ ! -L "$p" ] || die "the $1 release has no regular file $2"
+	check_macho "$p"
+	note_quarantine "$p" "$2"
 }
 
 check_macho() {
@@ -1409,7 +1749,11 @@ fetch_gateway() {
 	[ "$GW_FETCH" = 1 ] || return 0
 	step "fetch gateway"
 	if [ "$GW_SOURCE" = release ]; then
-		fetch_gateway_release
+		fetch_release gateway ay-gateway
+		[ "$DRY_RUN" = 1 ] && return 0
+		release_file gateway ay-gateway
+		chmod 755 "$STAGE/gateway/x/ay-gateway"
+		GW_STAGED="$STAGE/gateway/x/ay-gateway"
 		return 0
 	fi
 	src=$(src_for gateway)
@@ -1424,19 +1768,45 @@ fetch_gateway() {
 	GW_STAGED="$STAGE/gateway/ay-gateway"
 }
 
+# plugins from a release: compat.txt is read again whenever the plugin or the
+# gateway it has to match changes
+fetch_plugin_release() {
+	local comp=$1 m
+	shift
+	if [ "$(cvar FETCH "$comp")" = 1 ] || [ "$(state_get "$comp.gateway")" != "$(gateway_base_for_plugins)" ]; then
+		check_compat "$comp"
+	fi
+	[ "$(cvar FETCH "$comp")" = 1 ] || return 0
+	fetch_release "$comp" "$@"
+	[ "$DRY_RUN" = 1 ] && return 0
+	for m in "$@"; do
+		case "$m" in LICENSE | README.md) continue ;; esac
+		release_file "$comp" "$m"
+	done
+}
+
 fetch_bulkhead() {
 	local src
-	step "build bulkhead"
+	step "fetch bulkhead"
+	if [ "$MODE_bulkhead" = release ]; then
+		fetch_plugin_release bulkhead account-scope.dylib
+		return 0
+	fi
 	src=$(src_for bulkhead)
 	mkdir -p "$STAGE/bulkhead"
 	go_build bulkhead "$src" "$STAGE/bulkhead/account-scope.dylib" -buildmode=c-shared .
 	[ "$DRY_RUN" = 1 ] && return 0
 	adhoc_sign "$STAGE/bulkhead/account-scope.dylib"
+	STAGED_bulkhead="$STAGE/bulkhead"
 }
 
 fetch_logbook() {
 	local src b
-	step "build logbook"
+	step "fetch logbook"
+	if [ "$MODE_logbook" = release ]; then
+		fetch_plugin_release logbook archive.dylib archive-write archive-send archive-usage
+		return 0
+	fi
 	src=$(src_for logbook)
 	mkdir -p "$STAGE/logbook"
 	go_build logbook "$src" "$STAGE/logbook/archive.dylib" -buildmode=c-shared ./cmd/archive-plugin
@@ -1447,11 +1817,19 @@ fetch_logbook() {
 	for b in archive.dylib archive-write archive-send archive-usage; do
 		adhoc_sign "$STAGE/logbook/$b"
 	done
+	STAGED_logbook="$STAGE/logbook"
 }
 
 fetch_ay() {
 	local src ver commit
-	step "build ay"
+	step "fetch ay"
+	if [ "$MODE_ay" = release ]; then
+		[ "$FETCH_ay" = 1 ] || return 0
+		fetch_release ay ay
+		[ "$DRY_RUN" = 1 ] && return 0
+		release_file ay ay
+		return 0
+	fi
 	src=$(src_for ay)
 	ver=$(git_version "$src")
 	commit=$(git_commit "$src")
@@ -1459,35 +1837,44 @@ fetch_ay() {
 	go_build ay "$src" "$STAGE/ay/ay" -ldflags "-s -w -X main.version=$ver -X main.commit=$commit" ./cmd/ay
 	[ "$DRY_RUN" = 1 ] && return 0
 	adhoc_sign "$STAGE/ay/ay"
+	STAGED_ay="$STAGE/ay"
 }
 
 fetch_aybar() {
 	local src devdir app bid want
-	step "build aybar"
-	src=$(src_for aybar)
-	devdir=$(developer_dir_env)
-	if [ "$DRY_RUN" = 1 ]; then
-		dry "build AyBar in $src with tuist and xcodebuild (Release)"
-		return 0
+	step "fetch aybar"
+	if [ "$MODE_aybar" = release ]; then
+		[ "$FETCH_aybar" = 1 ] || return 0
+		fetch_release aybar
+		[ "$DRY_RUN" = 1 ] && return 0
+		app="$STAGE/aybar/x/AyBar.app"
+		[ -d "$app" ] && [ ! -L "$app" ] || die "$(asset_name aybar "$TARGET_aybar") has no AyBar.app at its top level"
+	else
+		src=$(src_for aybar)
+		devdir=$(developer_dir_env)
+		if [ "$DRY_RUN" = 1 ]; then
+			dry "build AyBar in $src with tuist and xcodebuild (Release)"
+			return 0
+		fi
+		say "building AyBar from $src (this takes a while)"
+		(
+			cd "$src" &&
+				env "$devdir" tuist install &&
+				env "$devdir" tuist generate --no-open &&
+				env "$devdir" xcodebuild build -workspace AyBar.xcworkspace -scheme AyBar \
+					-configuration Release -destination 'platform=macOS' \
+					-derivedDataPath "$STAGE/aybar/dd"
+		) >>"$LOG_BUF.build" 2>&1 || {
+			tail -n 20 "$LOG_BUF.build" >&2
+			die "building AyBar failed"
+		}
+		app="$STAGE/aybar/dd/Build/Products/Release/AyBar.app"
+		[ -d "$app" ] || die "the AyBar build produced no app at $app"
 	fi
-	say "building AyBar from $src (this takes a while)"
-	(
-		cd "$src" &&
-			env "$devdir" tuist install &&
-			env "$devdir" tuist generate --no-open &&
-			env "$devdir" xcodebuild build -workspace AyBar.xcworkspace -scheme AyBar \
-				-configuration Release -destination 'platform=macOS' \
-				-derivedDataPath "$STAGE/aybar/dd"
-	) >>"$LOG_BUF.build" 2>&1 || {
-		tail -n 20 "$LOG_BUF.build" >&2
-		die "building AyBar failed"
-	}
-	app="$STAGE/aybar/dd/Build/Products/Release/AyBar.app"
-	[ -d "$app" ] || die "the AyBar build produced no app at $app"
 	bid=$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null || true)
 	want=$(mf_get aybar.bundle_id)
-	[ "$bid" = "$want" ] || die "built app has bundle id '$bid', expected $want"
-	strip_quarantine "$app"
+	[ "$bid" = "$want" ] || die "AyBar.app has bundle id '$bid', expected $want"
+	note_quarantine "$app" AyBar.app
 	AYBAR_STAGED=$app
 }
 
@@ -1959,14 +2346,32 @@ apply_gateway_service() {
 	die "the gateway does not answer on port $PORT; see $GW_LOG_DIR/gateway.err.log and run 'install.sh doctor'"
 }
 
+# version, source and, for plugins, the gateway it was built for
+record_component() {
+	local comp=$1 compat
+	state_set "$comp.version" "$(cvar TARGET "$comp")"
+	state_set "$comp.source" "$(cvar MODE "$comp")"
+	compat=$(cvar COMPAT "$comp")
+	if [ -n "$compat" ]; then
+		state_set "$comp.gateway" "$compat"
+	fi
+}
+
 apply_bulkhead() {
 	step "install bulkhead"
-	[ "$DRY_RUN" = 1 ] && { dry "install $PLUGIN_ARCH_DIR/account-scope.dylib"; return 0; }
-	ensure_dir "$PLUGIN_ARCH_DIR" 755 bulkhead plugin
-	if put_file "$STAGE/bulkhead/account-scope.dylib" "$PLUGIN_ARCH_DIR/account-scope.dylib" 644 bulkhead plugin; then
-		GW_CHANGED=1
+	if [ "$DRY_RUN" = 1 ]; then
+		if [ "$FETCH_bulkhead" = 1 ]; then dry "install $PLUGIN_ARCH_DIR/account-scope.dylib"; fi
+		return 0
 	fi
-	state_set bulkhead.version "$(git_version "$(src_for bulkhead)")"
+	ensure_dir "$PLUGIN_ARCH_DIR" 755 bulkhead plugin
+	if [ -n "$STAGED_bulkhead" ]; then
+		if put_file "$STAGED_bulkhead/account-scope.dylib" "$PLUGIN_ARCH_DIR/account-scope.dylib" 644 bulkhead plugin; then
+			GW_CHANGED=1
+		fi
+	else
+		say "ay-bulkhead $TARGET_bulkhead is already installed"
+	fi
+	record_component bulkhead
 }
 
 apply_logbook() {
@@ -1976,13 +2381,17 @@ apply_logbook() {
 		dry "install $PLUGIN_ARCH_DIR/archive.dylib and archive-write, archive-send, archive-usage in $BIN_DIR"
 	else
 		ensure_dir "$PLUGIN_ARCH_DIR" 755 logbook plugin
-		if put_file "$STAGE/logbook/archive.dylib" "$PLUGIN_ARCH_DIR/archive.dylib" 644 logbook plugin; then
-			GW_CHANGED=1
+		if [ -n "$STAGED_logbook" ]; then
+			if put_file "$STAGED_logbook/archive.dylib" "$PLUGIN_ARCH_DIR/archive.dylib" 644 logbook plugin; then
+				GW_CHANGED=1
+			fi
+			for b in archive-write archive-send archive-usage; do
+				put_file "$STAGED_logbook/$b" "$BIN_DIR/$b" 755 logbook bin || true
+			done
+		else
+			say "ay-logbook $TARGET_logbook is already installed"
 		fi
-		for b in archive-write archive-send archive-usage; do
-			put_file "$STAGE/logbook/$b" "$BIN_DIR/$b" 755 logbook bin || true
-		done
-		state_set logbook.version "$(git_version "$(src_for logbook)")"
+		record_component logbook
 	fi
 	if [ -z "$LOGBOOK_RECEIVER" ] && [ ! -f "$LB_CONFIG" ]; then
 		say "ay-logbook is installed but not configured: rerun with --logbook-receiver user@IP to write $LB_CONFIG and start its writer and sender"
@@ -2014,31 +2423,48 @@ apply_logbook() {
 	put_agent "$LB_WRITER_LABEL" "$rendered" logbook || true
 	rendered="$TMP_ROOT/$LB_SENDER_LABEL.plist"
 	render_plist "$LB_SENDER_LABEL" "$LB_LOG_DIR" archive-sender "$BIN_DIR/archive-send" --config "$LB_CONFIG" >"$rendered"
-	put_agent "$LB_SENDER_LABEL" "$rendered" logbook || true
+	if put_agent "$LB_SENDER_LABEL" "$rendered" logbook; then
+		LB_SENDER_STARTED=1
+	fi
 }
+
+LB_SENDER_STARTED=0
 
 apply_ay() {
 	local rendered
 	step "install ay"
 	if [ "$DRY_RUN" = 1 ]; then
-		dry "install $BIN_DIR/ay"
+		if [ "$FETCH_ay" = 1 ]; then dry "install $BIN_DIR/ay"; fi
 	else
-		put_file "$STAGE/ay/ay" "$BIN_DIR/ay" 755 ay bin || true
-		state_set ay.version "$(git_version "$(src_for ay)")"
+		if [ -n "$STAGED_ay" ]; then
+			put_file "$STAGED_ay/ay" "$BIN_DIR/ay" 755 ay bin || true
+		else
+			say "ay $TARGET_ay is already installed"
+		fi
+		record_component ay
 	fi
 	rendered="$TMP_ROOT/ay-config.yaml"
 	render_ay_config >"$rendered"
 	put_config "$rendered" "$AY_CONFIG" ay || true
 }
 
+AYBAR_INSTALLED=0
+
 apply_aybar() {
 	step "install aybar"
 	if [ "$DRY_RUN" = 1 ]; then
-		dry "install $AYBAR_DEST"
+		if [ "$FETCH_aybar" = 1 ]; then dry "install $AYBAR_DEST"; fi
 		return 0
 	fi
-	put_file "$AYBAR_STAGED" "$AYBAR_DEST" 755 aybar app || true
-	state_set aybar.version "$(plutil -extract CFBundleShortVersionString raw -o - "$AYBAR_DEST/Contents/Info.plist" 2>/dev/null || echo unknown)"
+	if [ -z "$AYBAR_STAGED" ]; then
+		say "AyBar $TARGET_aybar is already installed in $AYBAR_DEST"
+	elif put_file "$AYBAR_STAGED" "$AYBAR_DEST" 755 aybar app; then
+		AYBAR_INSTALLED=1
+	fi
+	if [ "$MODE_aybar" = build ]; then
+		TARGET_aybar=$(plutil -extract CFBundleShortVersionString raw -o - "$AYBAR_DEST/Contents/Info.plist" 2>/dev/null || echo unknown)
+	fi
+	record_component aybar
 }
 
 rc_file() {
@@ -2125,6 +2551,50 @@ print_summary() {
 		printf '  export ANTHROPIC_AUTH_TOKEN=%s\n' "$CLIENT_KEY"
 		printf 'Sign in to a provider: %s -config %s -claude-login\n' "$BIN_DIR/ay-gateway" "$GW_CONFIG"
 	fi
+	print_approvals
+}
+
+# what macOS may ask once everything is in place; the installer never removes a
+# quarantine flag or works around Gatekeeper, the user approves
+print_approvals() {
+	if [ -n "$QUARANTINED" ]; then
+		printf '
+These files came with a quarantine flag, which ay-shipyard leaves in place:
+'
+		printf '%s' "$QUARANTINED" | sed 's/^/  /'
+		printf 'macOS checks them the first time they run or load. If it blocks one, open
+'
+		printf 'System Settings > Privacy & Security, click "Allow Anyway" (or "Open Anyway")
+'
+		printf 'next to it, then start it again (for the gateway: install.sh doctor shows its state).
+'
+	fi
+	if [ "$AYBAR_INSTALLED" = 1 ]; then
+		cat <<EOF
+
+AyBar is in $AYBAR_DEST. It is ad-hoc signed, not notarized, so macOS may stop
+its first launch:
+  1. Open it once: open "$AYBAR_DEST"
+  2. If macOS says it could not verify AyBar, click Done. Then open System
+     Settings > Privacy & Security, scroll to Security and click "Open Anyway"
+     next to AyBar, and confirm with your password or Touch ID. Since macOS 15
+     this is the only way; Control-click > Open no longer skips the check.
+  3. If it opens without asking, there is nothing to approve: a download made
+     with curl carries no quarantine flag, so Gatekeeper has nothing to check.
+AyBar may also ask for Keychain access when it reads a stored login; choose
+Always Allow, or it asks again at every start.
+EOF
+	fi
+	if [ "$LB_SENDER_STARTED" = 1 ]; then
+		cat <<EOF
+
+The logbook sender connects to $LOGBOOK_RECEIVER. If macOS asks whether
+archive-send may find and connect to devices on your local network, allow it,
+or it can't send. You can change that later in System Settings > Privacy &
+Security > Local Network.
+EOF
+	fi
+	return 0
 }
 
 cmd_install() {
@@ -2137,13 +2607,17 @@ cmd_install() {
 	STAGE="$TMP_ROOT/stage"
 	mkdir -p "$STAGE"
 	# everything is fetched, verified and built before anything in HOME changes
-	contains_word "$COMPONENTS" gateway && fetch_gateway
-	contains_word "$COMPONENTS" bulkhead && fetch_bulkhead
-	contains_word "$COMPONENTS" logbook && fetch_logbook
-	contains_word "$COMPONENTS" ay && fetch_ay
-	if contains_word "$COMPONENTS" aybar && ! contains_word "$SKIP_COMPONENTS" aybar; then
-		fetch_aybar
-	fi
+	for c in gateway bulkhead logbook ay aybar; do
+		contains_word "$COMPONENTS" "$c" || continue
+		contains_word "$SKIP_COMPONENTS" "$c" && continue
+		case $c in
+		gateway) fetch_gateway ;;
+		bulkhead) fetch_bulkhead ;;
+		logbook) fetch_logbook ;;
+		ay) fetch_ay ;;
+		aybar) fetch_aybar ;;
+		esac
+	done
 	open_log
 	if [ "$DRY_RUN" != 1 ]; then
 		INV_READY=1
@@ -2320,6 +2794,9 @@ EOF2
 		fi
 		step "remove $path"
 		if [ "$extra" = sudo ]; then
+			if [ "$USE_SUDO" != 1 ] && [ "$YES" != 1 ] && ask_yes_no "$path was installed with sudo. Remove it with sudo?"; then
+				USE_SUDO=1
+			fi
 			if [ "$USE_SUDO" != 1 ]; then
 				keep_note "$path was installed with sudo; rerun uninstall with --use-sudo to remove it"
 				continue
@@ -2441,6 +2918,16 @@ cmd_status() {
 
 DOC_FAIL=0
 
+# a quarantine flag the user has not approved yet; macOS sets bit 0x40 of the
+# flags field once they did
+quarantine_pending() {
+	local q flags
+	q=$(xattr -p com.apple.quarantine "$1" 2>/dev/null) || return 1
+	flags=${q%%;*}
+	case "$flags" in '' | *[!0-9a-fA-F]*) return 0 ;; esac
+	[ $((0x$flags & 0x40)) = 0 ]
+}
+
 doc_ok() { printf 'ok    %s\n' "$*"; }
 doc_warn() { printf 'warn  %s\n' "$*"; }
 doc_fail() {
@@ -2489,8 +2976,12 @@ cmd_doctor() {
 		esac
 		case "$class" in
 		bin | plugin | app)
-			if xattr -p com.apple.quarantine "$path" >/dev/null 2>&1; then
-				doc_fail "quarantine flag set: $path (xattr -d com.apple.quarantine '$path')"
+			if quarantine_pending "$path"; then
+				if [ "$class" = app ]; then
+					doc_warn "quarantine flag set: $path; open it once and approve it in System Settings > Privacy & Security"
+				else
+					doc_fail "quarantine flag set: $path; macOS may block it until you approve it in System Settings > Privacy & Security"
+				fi
 			fi
 			;;
 		agent)

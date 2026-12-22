@@ -260,6 +260,35 @@ export function alive(pid: number): boolean {
 
 // --- release fixtures ---------------------------------------------------------
 
+export type Shas = Record<string, string>;
+
+const REPO: Record<string, string> = { gateway: "ay-gateway", bulkhead: "ay-bulkhead", logbook: "ay-logbook", ay: "ay", aybar: "aybar" };
+
+// files at the top level of each component's archive, per the release contract
+const MEMBERS: Record<string, string[]> = {
+  bulkhead: ["account-scope.dylib", "LICENSE", "README.md"],
+  logbook: ["archive.dylib", "archive-write", "archive-send", "archive-usage", "LICENSE", "README.md"],
+  ay: ["ay", "README.md"],
+};
+
+export type ComponentOpts = {
+  gateway?: string; // compat.txt gateway=
+  compat?: string | null; // whole compat.txt, null for none
+  badChecksum?: boolean;
+  bundleId?: string;
+  quarantine?: boolean;
+};
+
+function writeChecksums(vdir: string, names: string[], bad: string[] = []) {
+  const lines = names.sort().map((n) => {
+    let sha = sha256(join(vdir, n));
+    if (bad.includes(n)) sha = sha.replace(/^./, sha[0] === "0" ? "1" : "0");
+    return `${sha}  ${n}`;
+  });
+  writeFileSync(join(vdir, "checksums.txt"), lines.join("\n") + "\n");
+}
+
+// release fixtures laid out like --release-base-url expects: <dir>/<repo>/v<version>/
 export class Releases {
   dir: string;
   constructor() {
@@ -270,9 +299,89 @@ export class Releases {
     return `file://${this.dir}`;
   }
 
-  // one release with both macOS archives and a checksums.txt
+  vdir(comp: string, version: string): string {
+    return join(this.dir, REPO[comp], `v${version}`);
+  }
+
+  // a release of bulkhead, logbook, ay or aybar with its checksums.txt (and compat.txt for plugins)
+  component(comp: string, version: string, opts: ComponentOpts = {}): Shas {
+    const vdir = this.vdir(comp, version);
+    mkdirSync(vdir, { recursive: true });
+    const names: string[] = [];
+    const shas: Shas = {};
+    if (comp === "aybar") {
+      const stage = mkdtempSync(join(this.dir, "stage-"));
+      const app = join(stage, "AyBar.app");
+      mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
+      copyFileSync(fakeGateway(version, "tool", "arm64"), join(app, "Contents/MacOS/AyBar"));
+      chmodSync(join(app, "Contents/MacOS/AyBar"), 0o755);
+      writeFileSync(
+        join(app, "Contents/Info.plist"),
+        `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>${opts.bundleId ?? "com.tanguc.aybar"}</string>
+  <key>CFBundleShortVersionString</key><string>${version}</string>
+</dict></plist>
+`,
+      );
+      // ditto keeps the flag of files inside the bundle, not of the bundle itself
+      if (opts.quarantine) sh(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;00000000;Safari;", join(app, "Contents/MacOS/AyBar")]);
+      const asset = `AyBar_${version}_darwin_universal.zip`;
+      sh(["/usr/bin/ditto", "-c", "-k", "--keepParent", app, join(vdir, asset)]);
+      rmSync(stage, { recursive: true, force: true });
+      names.push(asset);
+      shas.universal = sha256(join(vdir, asset));
+    } else {
+      for (const [assetArch, goarch] of [
+        ["aarch64", "arm64"],
+        ["amd64", "amd64"],
+      ]) {
+        const stage = mkdtempSync(join(this.dir, "stage-"));
+        for (const m of MEMBERS[comp]) {
+          if (m === "LICENSE" || m === "README.md") writeFileSync(join(stage, m), "fake\n");
+          else {
+            copyFileSync(fakeGateway(version, "tool", goarch), join(stage, m));
+            chmodSync(join(stage, m), 0o755);
+            if (opts.quarantine) sh(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;00000000;Safari;", join(stage, m)]);
+          }
+        }
+        const asset = `${REPO[comp]}_${version}_darwin_${assetArch}.tar.gz`;
+        sh(["/usr/bin/tar", "-C", stage, "-czf", join(vdir, asset), ...MEMBERS[comp]]);
+        rmSync(stage, { recursive: true, force: true });
+        names.push(asset);
+        shas[assetArch] = sha256(join(vdir, asset));
+      }
+    }
+    if (comp === "bulkhead" || comp === "logbook") {
+      const compat = opts.compat === undefined ? `gateway=${opts.gateway ?? "0.2.0"}\ngo=go1.26.10\n` : opts.compat;
+      if (compat !== null) {
+        writeFileSync(join(vdir, "compat.txt"), compat);
+        names.push("compat.txt");
+      }
+    }
+    writeChecksums(vdir, names, opts.badChecksum ? names.filter((n) => n !== "compat.txt") : []);
+    return shas;
+  }
+
+  // the same release as the GitHub API serves it for a private repo:
+  // <dir>/api/<repo>/releases/tags/v<version> and .../releases/assets/<id>
+  api(comp: string, version: string): string {
+    const vdir = this.vdir(comp, version);
+    const base = join(this.dir, "api", REPO[comp]);
+    mkdirSync(join(base, "releases/tags"), { recursive: true });
+    mkdirSync(join(base, "releases/assets"), { recursive: true });
+    const assets = readdirSync(vdir)
+      .sort()
+      .map((name, i) => ({ id: 1000 + i, name, label: null }));
+    for (const a of assets) copyFileSync(join(vdir, a.name), join(base, "releases/assets", String(a.id)));
+    writeFileSync(join(base, "releases/tags", `v${version}`), JSON.stringify({ tag_name: `v${version}`, draft: false, assets }));
+    return `file://${base}`;
+  }
+
+  // one gateway release with both macOS archives and a checksums.txt
   make(version: string, opts: { mode?: string; badChecksum?: boolean; quarantine?: boolean } = {}): Record<string, string> {
-    const vdir = join(this.dir, `v${version}`);
+    const vdir = this.vdir("gateway", version);
     mkdirSync(vdir, { recursive: true });
     const shas: Record<string, string> = {};
     for (const [assetArch, goarch] of [
@@ -306,14 +415,40 @@ export class Releases {
   }
 }
 
-// a component manifest for the fixtures, based on the real one
-export function writeManifest(path: string, version: string, shas: Record<string, string>, extra = ""): string {
+function setKey(text: string, key: string, value: string): string {
+  const re = new RegExp(`^${key.replaceAll(".", "\\.")}=.*$`, "m");
+  if (!re.test(text)) throw new Error(`no ${key} in manifest`);
+  return text.replace(re, `${key}=${value}`);
+}
+
+export type StackSpec = Record<string, { version: string; shas: Shas; gateway?: string; base?: string; api?: string }>;
+
+// a manifest built from the real one with only the given components released;
+// the rest are release=none whatever the real manifest says today. base sets
+// <comp>.release_base, api sets <comp>.api
+export function writeStackManifest(path: string, spec: StackSpec, extra = ""): string {
   let text = readFileSync(join(ROOT, "manifest.txt"), "utf8");
-  text = text.replace(/^gateway\.version=.*$/m, `gateway.version=${version}`);
-  text = text.replace(/^gateway\.sha256\.aarch64=.*$/m, `gateway.sha256.aarch64=${shas.aarch64 ?? ""}`);
-  text = text.replace(/^gateway\.sha256\.amd64=.*$/m, `gateway.sha256.amd64=${shas.amd64 ?? ""}`);
+  for (const comp of ["bulkhead", "logbook", "ay", "aybar"]) {
+    text = setKey(text, `${comp}.release`, "none");
+    text = setKey(text, `${comp}.version`, "");
+    for (const arch of comp === "aybar" ? ["universal"] : ["aarch64", "amd64"]) text = setKey(text, `${comp}.sha256.${arch}`, "");
+    if (comp === "bulkhead" || comp === "logbook") text = setKey(text, `${comp}.gateway`, "");
+  }
+  for (const [comp, c] of Object.entries(spec)) {
+    text = setKey(text, `${comp}.release`, "github");
+    text = setKey(text, `${comp}.version`, c.version);
+    for (const arch of comp === "aybar" ? ["universal"] : ["aarch64", "amd64"]) text = setKey(text, `${comp}.sha256.${arch}`, c.shas[arch] ?? "");
+    if (c.gateway !== undefined) text = setKey(text, `${comp}.gateway`, c.gateway);
+    if (c.base) text = setKey(text, `${comp}.release_base`, c.base);
+    if (c.api) text = setKey(text, `${comp}.api`, c.api);
+  }
   writeFileSync(path, text + extra);
   return path;
+}
+
+// a manifest whose only release is the gateway
+export function writeManifest(path: string, version: string, shas: Record<string, string>, extra = ""): string {
+  return writeStackManifest(path, { gateway: { version, shas } }, extra);
 }
 
 // --- source checkout fixtures ------------------------------------------------

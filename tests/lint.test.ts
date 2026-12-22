@@ -59,10 +59,18 @@ describe("script hygiene", () => {
     expect(m![1] + "\n").toBe(readFileSync(join(ROOT, "manifest.txt"), "utf8"));
   });
 
-  test("the manifest pins a SHA-256 for both macOS archives", () => {
+  test("every released component pins a SHA-256 for each of its archives, and plugins match the gateway", () => {
     const mf = readFileSync(join(ROOT, "manifest.txt"), "utf8");
-    expect(mf).toMatch(/^gateway\.sha256\.aarch64=[0-9a-f]{64}$/m);
-    expect(mf).toMatch(/^gateway\.sha256\.amd64=[0-9a-f]{64}$/m);
+    const get = (k: string) => mf.match(new RegExp(`^${k.replaceAll(".", "\\.")}=(.*)$`, "m"))?.[1] ?? "";
+    expect(get("gateway.release")).toBe("github");
+    for (const c of ["gateway", "bulkhead", "logbook", "ay", "aybar"]) {
+      if (get(`${c}.release`) === "none") continue;
+      expect(`${c}: ${get(`${c}.version`)}`).toMatch(/^[a-z]+: \d+\.\d+\.\d+/);
+      for (const a of c === "aybar" ? ["universal"] : ["aarch64", "amd64"]) {
+        expect(`${c}.${a}: ${get(`${c}.sha256.${a}`)}`).toMatch(/: [0-9a-f]{64}$/);
+      }
+      if (c === "bulkhead" || c === "logbook") expect(`${c}: ${get(`${c}.gateway`)}`).toBe(`${c}: ${get("gateway.version")}`);
+    }
   });
 
   test("next-version.sh is executable and prints nothing or a vX.Y.Z tag", () => {

@@ -1,6 +1,6 @@
 name: test
 
-# called by release-on-push. lint runs on Linux; the
+# called by release-on-push and manifest-cascade. lint runs on Linux; the
 # installer suite needs macOS (/bin/bash 3.2, plutil, ditto, xattr, Mach-O
 # fixtures), which bills 10x in a private repo, so callers only ask for it
 # before a release
@@ -39,11 +39,17 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.manifest-artifact }}
-      - name: Lint
+      - name: Install bun
+        run: |
+          set -euo pipefail
+          curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}"
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      - name: Lint and cascade tests
         run: |
           set -euo pipefail
           bash -n install.sh
           shellcheck -s bash install.sh
+          bun test tests/cascade.test.ts
 
   suite:
     if: inputs.suite

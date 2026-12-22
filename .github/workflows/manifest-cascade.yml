@@ -1,0 +1,108 @@
+name: manifest-cascade
+
+# daily: point the manifest at each component's latest release (versions and
+# sha256 from its checksums.txt), test, commit fix(manifest): ... to main and
+# release in the same run. The private ay repo needs the AYSTACK_READ_TOKEN
+# secret (read access to its releases); without it ay is skipped with a warning
+on:
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  BUN_VERSION: '1.4.5'
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.cascade.outputs.changed }}
+      message: ${{ steps.cascade.outputs.message }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install bun
+        run: |
+          set -euo pipefail
+          curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}"
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      - name: Read the latest releases
+        id: cascade
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AYSTACK_READ_TOKEN: ${{ secrets.AYSTACK_READ_TOKEN }}
+        run: bun .github/scripts/manifest.ts cascade --write
+      - if: steps.cascade.outputs.changed == 'true'
+        run: git diff -- manifest.txt
+      - if: steps.cascade.outputs.changed == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: manifest
+          path: |
+            manifest.txt
+            install.sh
+          retention-days: 3
+
+  test:
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    uses: ./.github/workflows/test.yml
+    with:
+      ref: ${{ github.sha }}
+      manifest-artifact: manifest
+
+  commit:
+    needs: [update, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.push.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: manifest
+      - name: Commit, tag and push
+        id: push
+        env:
+          MESSAGE: ${{ needs.update.outputs.message }}
+        run: |
+          set -euo pipefail
+          git fetch --force --tags
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.txt install.sh
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+            exit 0
+          fi
+          git commit -m "$MESSAGE"
+          # main moved since the run started: give up, tomorrow's run starts over
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+          tag="$(bash .github/scripts/next-version.sh)"
+          if [[ -z "$tag" ]] || git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "no new release tag"
+            exit 0
+          fi
+          git tag -a "$tag" -m "$tag"
+          git push origin "refs/tags/$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: commit
+    if: needs.commit.outputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.commit.outputs.tag }}

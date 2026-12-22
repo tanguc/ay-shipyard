@@ -27,7 +27,7 @@ function box(): Sandbox {
 
 function aybar(sb: Sandbox, ...more: string[]): string[] {
   const src = makeSources(join(sb.root, "src"));
-  return ["install", "--yes", "--components", "aybar", "--src-dir", src, ...more];
+  return ["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src, ...more];
 }
 
 describe("sudo", () => {

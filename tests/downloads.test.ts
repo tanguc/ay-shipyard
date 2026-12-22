@@ -84,7 +84,7 @@ describe("download verification", () => {
     const odd = new Releases();
     try {
       const oshas = odd.make("0.2.0");
-      writeFileSync(join(odd.dir, "v0.2.0", "checksums.txt"), `${oshas.amd64}  ay-gateway_0.2.0_darwin_amd64.tar.gz\n`);
+      writeFileSync(join(odd.vdir("gateway", "0.2.0"), "checksums.txt"), `${oshas.amd64}  ay-gateway_0.2.0_darwin_amd64.tar.gz\n`);
       const mf = writeManifest(join(sb.root, "m.txt"), "0.2.0", oshas);
       const r = sb.run(args(sb, mf, odd.url()));
       expect(r.code).toBe(1);
@@ -99,7 +99,7 @@ describe("download verification", () => {
     const sb = box();
     const evil = new Releases();
     try {
-      const v = join(evil.dir, "v0.2.0");
+      const v = evil.vdir("gateway", "0.2.0");
       const stage = join(evil.dir, "stage");
       mkdirSync(join(stage, "sub"), { recursive: true });
       mkdirSync(v, { recursive: true });

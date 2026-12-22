@@ -1,7 +1,31 @@
 #!/bin/bash
-# real curl, plus an interrupted transfer for URLs matching STUB_CURL_FAIL_MATCH
+# real curl, plus an interrupted transfer for URLs matching STUB_CURL_FAIL_MATCH.
+# A config read from stdin (-K -) is kept in $STUB_STATE/curl-config.N so tests
+# can check headers that never appear on the command line
 . "$(dirname "$0")/_lib.sh"
 stub_log "$*"
+stdin_cfg=0
+prev=""
+for a in "$@"; do
+	[ "$prev" = -K ] && [ "$a" = - ] && stdin_cfg=1
+	prev=$a
+done
+cfg=""
+if [ "$stdin_cfg" = 1 ]; then
+	cfg=$(cat)
+	if [ -n "${STUB_STATE:-}" ]; then
+		n=$(find "$STUB_STATE" -maxdepth 1 -name 'curl-config.*' 2>/dev/null | wc -l | tr -d ' ')
+		printf '%s\n' "$cfg" >"$STUB_STATE/curl-config.$n"
+	fi
+fi
+# the suite never goes to the network: every release fixture is file://
+for a in "$@"; do
+	case "$a" in https://*)
+		echo "curl stub: network access in a test: $a" >&2
+		exit 7
+		;;
+	esac
+done
 if [ -n "${STUB_CURL_FAIL_MATCH:-}" ]; then
 	out="" url=""
 	prev=""
@@ -18,5 +42,9 @@ if [ -n "${STUB_CURL_FAIL_MATCH:-}" ]; then
 		exit 18
 		;;
 	esac
+fi
+if [ "$stdin_cfg" = 1 ]; then
+	printf '%s\n' "$cfg" | /usr/bin/curl "$@"
+	exit $?
 fi
 exec /usr/bin/curl "$@"

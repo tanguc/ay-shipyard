@@ -197,20 +197,30 @@ describe("idempotency", () => {
 });
 
 describe("downloads and binaries", () => {
-  test("quarantine flag carried by the archive is removed from the installed binary", () => {
+  test("a quarantine flag carried by the archive is left in place and the approval steps are printed", () => {
     const sb = box();
     const q = new Releases();
     try {
       const qshas = q.make("0.2.0", { quarantine: true });
       const mf = writeManifest(join(sb.root, "mq.txt"), "0.2.0", qshas);
-      const r = sb.run(["install", "--yes", "--components", "gateway", "--port", String(sb.port), "--manifest", mf, "--release-base-url", q.url()]);
+      const r = sb.run(["install", "--yes", "--no-service", "--components", "gateway", "--port", String(sb.port), "--manifest", mf, "--release-base-url", q.url()]);
       expect(r.code).toBe(0);
       const x = Bun.spawnSync(["/usr/bin/xattr", "-p", "com.apple.quarantine", sb.h(".local/bin/ay-gateway")]);
-      expect(x.exitCode).not.toBe(0);
-      expect(sb.callsOf("xattr").some((l) => l.includes("-d com.apple.quarantine"))).toBe(true);
+      expect(x.exitCode).toBe(0);
+      expect(sb.callsOf("xattr").some((l) => l.includes("-d"))).toBe(false);
+      expect(r.out).toContain("quarantine flag, which ay-shipyard leaves in place");
+      expect(r.out).toContain("Privacy & Security");
     } finally {
       q.cleanup();
     }
+  });
+
+  test("an archive without a quarantine flag prints no approval note", () => {
+    const sb = box();
+    const r = sb.run(gwArgs(sb, "--no-service"));
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain("quarantine");
+    expect(sb.callsOf("xattr").some((l) => l.includes("-d"))).toBe(false);
   });
 
   test("x86_64 Mac gets the amd64 archive", () => {

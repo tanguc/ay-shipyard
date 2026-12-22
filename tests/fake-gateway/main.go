@@ -15,7 +15,7 @@ import (
 
 var (
 	Version = "dev"
-	Mode    = "ok" // ok, fail (exits at once), 500 (answers with errors), rewrite (drops comments from its config at start)
+	Mode    = "ok" // ok, fail (exits at once), 500 (answers with errors), rewrite (drops comments from its config at start), tool (stands in for the other release binaries)
 )
 
 func main() {
@@ -31,6 +31,9 @@ func main() {
 				i++
 			}
 		}
+	}
+	if Mode == "tool" {
+		tool()
 	}
 	fmt.Printf("fake ay-gateway %s mode %s\n", Version, Mode)
 	if Mode == "fail" {
@@ -115,4 +118,18 @@ func readConfig(path string) (string, string, error) {
 		return "", "", fmt.Errorf("no port or client key in %s", path)
 	}
 	return port, key, nil
+}
+
+// any other release binary: prints its version and exits, or with --config
+// (a LaunchAgent) waits to be stopped
+func tool() {
+	fmt.Printf("fake tool %s\n", Version)
+	for _, a := range os.Args[1:] {
+		if a == "--config" {
+			sig := make(chan os.Signal, 1)
+			signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+			<-sig
+		}
+	}
+	os.Exit(0)
 }

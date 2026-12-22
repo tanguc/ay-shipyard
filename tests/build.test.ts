@@ -196,7 +196,7 @@ describe("AyBar", () => {
   test("is skipped with a message when Tuist is missing", () => {
     const sb = box();
     const src = makeSources(join(sb.root, "src"));
-    const r = sb.run(["install", "--yes", "--components", "aybar", "--src-dir", src], { PATH: sb.pathWithout("tuist") });
+    const r = sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src], { PATH: sb.pathWithout("tuist") });
     expect(r.code).toBe(0);
     expect(r.out).toContain("skipping AyBar");
     expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);
@@ -205,7 +205,7 @@ describe("AyBar", () => {
   test("an app with the wrong bundle id is not installed", () => {
     const sb = box();
     const src = makeSources(join(sb.root, "src"));
-    const r = sb.run(["install", "--yes", "--components", "aybar", "--src-dir", src], { STUB_AYBAR_BUNDLE_ID: "com.example.other" });
+    const r = sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src], { STUB_AYBAR_BUNDLE_ID: "com.example.other" });
     expect(r.code).toBe(1);
     expect(r.err).toContain("bundle id");
     expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);
@@ -214,8 +214,8 @@ describe("AyBar", () => {
   test("a running AyBar is not replaced", () => {
     const sb = box();
     const src = makeSources(join(sb.root, "src"));
-    expect(sb.run(["install", "--yes", "--components", "aybar", "--src-dir", src]).code).toBe(0);
-    const r = sb.run(["install", "--yes", "--components", "aybar", "--src-dir", src], { STUB_PGREP_MATCH: "AyBar", STUB_BUILD_TAG: "2" });
+    expect(sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src]).code).toBe(0);
+    const r = sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src], { STUB_PGREP_MATCH: "AyBar", STUB_BUILD_TAG: "2" });
     expect(r.code).toBe(3);
     expect(r.err).toContain("AyBar is running");
     expect(readFileSync(join(sb.apps, "AyBar.app/Contents/MacOS/AyBar"), "utf8")).toContain("aybar 1");
@@ -225,7 +225,7 @@ describe("AyBar", () => {
     const sb = box();
     const src = makeSources(join(sb.root, "src"));
     Bun.spawnSync(["/bin/mkdir", "-p", join(sb.apps, "AyBar.app/Contents")]);
-    const r = sb.run(["install", "--yes", "--components", "aybar", "--src-dir", src]);
+    const r = sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src]);
     expect(r.code).toBe(3);
     expect(r.err).toContain("AyBar.app exists and was not installed by ay-shipyard");
   });
@@ -233,8 +233,8 @@ describe("AyBar", () => {
   test("an upgrade replaces the whole bundle", () => {
     const sb = box();
     const src = makeSources(join(sb.root, "src"));
-    expect(sb.run(["install", "--yes", "--components", "aybar", "--src-dir", src]).code).toBe(0);
-    expect(sb.run(["install", "--yes", "--components", "aybar", "--src-dir", src], { STUB_BUILD_TAG: "2" }).code).toBe(0);
+    expect(sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src]).code).toBe(0);
+    expect(sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src], { STUB_BUILD_TAG: "2" }).code).toBe(0);
     expect(readFileSync(join(sb.apps, "AyBar.app/Contents/MacOS/AyBar"), "utf8")).toContain("aybar 2");
     expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
     expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);

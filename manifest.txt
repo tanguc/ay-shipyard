@@ -1,41 +1,69 @@
 # ay-shipyard component manifest: key=value, one per line, # starts a comment.
 # install.sh carries a copy of this file (embedded_manifest) so curl | bash needs
-# nothing else; tests check that both stay identical.
+# nothing else; tests check that both stay identical. The manifest cascade rewrites
+# the release, version, sha256 and gateway lines from each component's latest
+# release, so every component lists all of them, empty when release=none.
 manifest_version=1
 
-# ay-gateway: release assets exist for macOS
-gateway.version=0.2.0
+# ay-gateway
+gateway.release=github
+gateway.version=0.2.1
 gateway.repo=https://github.com/tanguc/ay-gateway
 gateway.src_name=ay-gateway
 gateway.release_base=https://github.com/tanguc/ay-gateway/releases/download
 gateway.asset=ay-gateway_{version}_darwin_{arch}.tar.gz
-gateway.sha256.aarch64=8f2195ab328302f5685ef7bc7bbe752c1186516c04d7c76792566a88ca22eb01
-gateway.sha256.amd64=6b5ce9f0a9495c7a1cbe6b910258f5c9ed64b59e12ae0996205858401763dc31
+gateway.sha256.aarch64=cb79612c4c21ba264f99217dd99df6eba2363489cf11a018b5949c8f400df67d
+gateway.sha256.amd64=166a3210cdd3ea75445a03ec1265bd0ed8bc2c5fb846ac409323eb6bafbbd14d
 gateway.min_macos=12.0
 gateway.port=8317
 
-# ay-bulkhead: gateway plugin account-scope, built from source
+# ay-bulkhead: gateway plugin account-scope; gateway= is the gateway it was built for
+bulkhead.release=github
+bulkhead.version=0.1.1
 bulkhead.repo=https://github.com/tanguc/ay-bulkhead
 bulkhead.src_name=ay-bulkhead
-bulkhead.release=none
+bulkhead.release_base=https://github.com/tanguc/ay-bulkhead/releases/download
+bulkhead.asset=ay-bulkhead_{version}_darwin_{arch}.tar.gz
+bulkhead.sha256.aarch64=a548a32ad6e365a2ca6b36de77c602f63d67b12d848c54bbe5afc420e72edf4e
+bulkhead.sha256.amd64=2fd8e1aef9d58d9a830bb15ef7bd8ffa320343be632199c70d997c63f6241c98
+bulkhead.gateway=0.2.1
 bulkhead.min_macos=12.0
 
 # ay-logbook: gateway plugin archive plus writer, sender and usage tools
+logbook.release=github
+logbook.version=0.1.1
 logbook.repo=https://github.com/tanguc/ay-logbook
 logbook.src_name=ay-logbook
-logbook.release=none
+logbook.release_base=https://github.com/tanguc/ay-logbook/releases/download
+logbook.asset=ay-logbook_{version}_darwin_{arch}.tar.gz
+logbook.sha256.aarch64=b4b49b7c423e721c969998ee0c1d3956207ad66025b8dac72e2e6db66100532c
+logbook.sha256.amd64=e5d5ad95af7e0b77d9c080da369f5a897134d4d449312f9b00ed3a2eb1e2c157
+logbook.gateway=0.2.1
 logbook.min_macos=12.0
 
-# AyBar menu bar app
+# AyBar menu bar app, one universal zip
+aybar.release=github
+aybar.version=0.1.0
 aybar.repo=https://github.com/tanguc/aybar
 aybar.src_name=aybar
-aybar.release=none
+aybar.release_base=https://github.com/tanguc/aybar/releases/download
+aybar.asset=AyBar_{version}_darwin_{arch}.zip
+aybar.arch=universal
+aybar.sha256.universal=dceccd031f8eb7683eb7165d1f51c856c4545784ab42e101bb7f6ed9d3620847
 aybar.bundle_id=com.tanguc.aybar
 aybar.min_macos=15.0
 
-# ay CLI, not published yet
+# ay CLI; private repository, so downloads need GH_TOKEN or a signed-in gh
+ay.release=github
+ay.version=0.1.0
+ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
-ay.release=none
+ay.private=1
+ay.api=https://api.github.com/repos/tanguc/ay
+ay.release_base=https://github.com/tanguc/ay/releases/download
+ay.asset=ay_{version}_darwin_{arch}.tar.gz
+ay.sha256.aarch64=63ee87c876c7bfeb00b620d7800822e3536b71cc51adf0c29950582fc032fc30
+ay.sha256.amd64=4eb65c1d7145962ee375a0e97f95567665413dcae1dfd346f7c46b49e421b5f5
 ay.min_macos=12.0
 ay.claude_models.opus=claude-opus-5-5
 ay.claude_models.sonnet=claude-sonnet-5-5

@@ -1,0 +1,188 @@
+// the manifest cascade: pure TypeScript, no installer run, so CI runs it on Linux too
+import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { cascade, commitMessage, embed, embedded, FixtureSource, get, set } from "../.github/scripts/manifest";
+
+const ROOT = resolve(import.meta.dir, "..");
+const SCRIPT = join(ROOT, ".github/scripts/manifest.ts");
+const dirs: string[] = [];
+
+afterEach(() => {
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+
+function tmp(): string {
+  const d = mkdtempSync(join(tmpdir(), "ays-cascade-"));
+  dirs.push(d);
+  return d;
+}
+
+// a manifest with every component at release=none except the gateway at version gw
+function base(gw = "0.2.0"): string {
+  let t = readFileSync(join(ROOT, "manifest.txt"), "utf8");
+  t = set(t, "gateway.version", gw);
+  t = set(t, "gateway.sha256.aarch64", "a".repeat(64));
+  t = set(t, "gateway.sha256.amd64", "b".repeat(64));
+  for (const c of ["bulkhead", "logbook", "ay", "aybar"]) {
+    t = set(t, `${c}.release`, "none");
+    t = set(t, `${c}.version`, "");
+    for (const a of c === "aybar" ? ["universal"] : ["aarch64", "amd64"]) t = set(t, `${c}.sha256.${a}`, "");
+    if (c === "bulkhead" || c === "logbook") t = set(t, `${c}.gateway`, "");
+  }
+  return t;
+}
+
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+
+// one fake release: assets get their name as content, checksums.txt lists them
+function release(dir: string, repo: string, tag: string, opts: { compat?: string; skip?: string[]; latest?: boolean } = {}) {
+  const v = tag.replace(/^v/, "");
+  const d = join(dir, repo, tag);
+  mkdirSync(d, { recursive: true });
+  const names =
+    repo === "aybar" ? [`AyBar_${v}_darwin_universal.zip`] : ["aarch64", "amd64"].map((a) => `${repo}_${v}_darwin_${a}.tar.gz`);
+  const files: Record<string, string> = {};
+  for (const n of names) if (!opts.skip?.includes(n)) files[n] = `${n}\n`;
+  if (opts.compat) files["compat.txt"] = `gateway=${opts.compat}\ngo=go1.26.10\n`;
+  for (const [n, body] of Object.entries(files)) writeFileSync(join(d, n), body);
+  const sums = Object.keys(files)
+    .sort()
+    .map((n) => `${sha(files[n])}  ${n}`);
+  writeFileSync(join(d, "checksums.txt"), sums.join("\n") + "\n");
+  if (opts.latest !== false) writeFileSync(join(dir, repo, "latest"), tag + "\n");
+}
+
+function shaOf(repo: string, v: string, arch: string): string {
+  const n = repo === "aybar" ? `AyBar_${v}_darwin_universal.zip` : `${repo}_${v}_darwin_${arch}.tar.gz`;
+  return sha(`${n}\n`);
+}
+
+describe("manifest cascade", () => {
+  test("takes every component when the plugins are built for the latest gateway", async () => {
+    const f = tmp();
+    release(f, "ay-gateway", "v0.3.0");
+    release(f, "ay-bulkhead", "v0.2.0", { compat: "v0.3.0" });
+    release(f, "ay-logbook", "v0.1.1", { compat: "0.3.0" });
+    release(f, "ay", "v0.1.0");
+    release(f, "aybar", "v0.1.0");
+    const r = await cascade(base(), new FixtureSource(f));
+    expect(r.warnings).toEqual([]);
+    expect(get(r.text, "gateway.version")).toBe("0.3.0");
+    expect(get(r.text, "gateway.sha256.amd64")).toBe(shaOf("ay-gateway", "0.3.0", "amd64"));
+    expect(get(r.text, "bulkhead.release")).toBe("github");
+    expect(get(r.text, "bulkhead.version")).toBe("0.2.0");
+    expect(get(r.text, "bulkhead.gateway")).toBe("0.3.0");
+    expect(get(r.text, "logbook.sha256.aarch64")).toBe(shaOf("ay-logbook", "0.1.1", "aarch64"));
+    expect(get(r.text, "ay.version")).toBe("0.1.0");
+    expect(get(r.text, "aybar.sha256.universal")).toBe(shaOf("aybar", "0.1.0", "universal"));
+    expect(commitMessage(r.changes)).toBe(
+      "fix(manifest): gateway 0.3.0, bulkhead 0.2.0 (new), logbook 0.1.1 (new), aybar 0.1.0 (new), ay 0.1.0 (new)",
+    );
+  });
+
+  test("holds the gateway while a plugin is still built for the current one", async () => {
+    const f = tmp();
+    release(f, "ay-gateway", "v0.3.0");
+    release(f, "ay-bulkhead", "v0.2.0", { compat: "0.3.0" });
+    release(f, "ay-logbook", "v0.1.0", { compat: "0.2.0" });
+    const r = await cascade(base("0.2.0"), new FixtureSource(f));
+    expect(get(r.text, "gateway.version")).toBe("0.2.0");
+    // bulkhead is built for 0.3.0, which the manifest doesn't ship yet
+    expect(get(r.text, "bulkhead.release")).toBe("none");
+    expect(get(r.text, "logbook.version")).toBe("0.1.0");
+    expect(get(r.text, "logbook.gateway")).toBe("0.2.0");
+    expect(r.warnings.join("\n")).toContain("logbook is built for 0.2.0; staying on 0.2.0");
+    expect(r.warnings.join("\n")).toContain("bulkhead: 0.2.0 is built for gateway 0.3.0");
+    expect(r.changes).toEqual(["logbook 0.1.0 (new)"]);
+  });
+
+  test("a plugin without a release does not hold the gateway back", async () => {
+    const f = tmp();
+    release(f, "ay-gateway", "v0.3.0");
+    const r = await cascade(base("0.2.0"), new FixtureSource(f));
+    expect(get(r.text, "gateway.version")).toBe("0.3.0");
+    expect(r.changes).toEqual(["gateway 0.3.0"]);
+  });
+
+  test("a private repo without a token is skipped with a warning", async () => {
+    const f = tmp();
+    release(f, "ay", "v0.1.0");
+    const r = await cascade(base(), new FixtureSource(f, false));
+    expect(get(r.text, "ay.release")).toBe("none");
+    expect(r.warnings.join("\n")).toContain("ay: skipped, tanguc/ay is private");
+  });
+
+  test("a release missing an asset or its checksum is kept as is", async () => {
+    const f = tmp();
+    release(f, "ay", "v0.1.0", { skip: ["ay_0.1.0_darwin_amd64.tar.gz"] });
+    release(f, "ay-bulkhead", "v0.1.0");
+    const r = await cascade(base(), new FixtureSource(f));
+    expect(get(r.text, "ay.release")).toBe("none");
+    expect(get(r.text, "bulkhead.release")).toBe("none");
+    expect(r.warnings.join("\n")).toContain("lacks ay_0.1.0_darwin_amd64.tar.gz");
+    expect(r.warnings.join("\n")).toContain("ay-bulkhead v0.1.0 has no compat.txt");
+  });
+
+  test("nothing new changes nothing", async () => {
+    const f = tmp();
+    release(f, "aybar", "v0.1.0");
+    const once = await cascade(base(), new FixtureSource(f));
+    const twice = await cascade(once.text, new FixtureSource(f));
+    expect(twice.text).toBe(once.text);
+    expect(twice.changes).toEqual([]);
+  });
+
+  test("re-uploaded assets with the same version are reported as a checksum change", async () => {
+    const f = tmp();
+    release(f, "aybar", "v0.1.0");
+    let t = (await cascade(base(), new FixtureSource(f))).text;
+    t = set(t, "aybar.sha256.universal", "c".repeat(64));
+    const r = await cascade(t, new FixtureSource(f));
+    expect(r.changes).toEqual(["aybar 0.1.0 (checksums)"]);
+  });
+
+  test("set refuses a key the manifest doesn't list", () => {
+    expect(() => set(base(), "nope.version", "1")).toThrow();
+  });
+
+  test("embed and embedded round-trip the real files", () => {
+    const script = readFileSync(join(ROOT, "install.sh"), "utf8");
+    const mf = readFileSync(join(ROOT, "manifest.txt"), "utf8");
+    expect(embedded(script)).toBe(mf);
+    expect(embed(script, mf)).toBe(script);
+    const other = set(mf, "gateway.version", "9.9.9");
+    expect(embedded(embed(script, other))).toBe(other);
+  });
+
+  test("the command rewrites both copies and reports to GITHUB_OUTPUT", () => {
+    const root = tmp();
+    const f = tmp();
+    writeFileSync(join(root, "manifest.txt"), base());
+    copyFileSync(join(ROOT, "install.sh"), join(root, "install.sh"));
+    writeFileSync(join(root, "install.sh"), embed(readFileSync(join(root, "install.sh"), "utf8"), base()));
+    release(f, "ay-gateway", "v0.2.1");
+    release(f, "ay", "v0.1.0");
+    const out = join(root, "gh-output");
+    const env = { PATH: process.env.PATH ?? "", GITHUB_OUTPUT: out };
+    const run = (extra: Record<string, string> = {}) =>
+      Bun.spawnSync([process.execPath, SCRIPT, "cascade", "--write", "--fixtures", f, "--root", root], { env: { ...env, ...extra } });
+    const r = run();
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout.toString()).toContain("warning: ay: skipped");
+    const mf = readFileSync(join(root, "manifest.txt"), "utf8");
+    expect(get(mf, "gateway.version")).toBe("0.2.1");
+    expect(embedded(readFileSync(join(root, "install.sh"), "utf8"))).toBe(mf);
+    expect(readFileSync(out, "utf8")).toBe("changed=true\nmessage=fix(manifest): gateway 0.2.1\n");
+    // with the token the private ay is read too
+    const r2 = run({ AYSTACK_READ_TOKEN: "x" });
+    expect(r2.exitCode).toBe(0);
+    expect(get(readFileSync(join(root, "manifest.txt"), "utf8"), "ay.version")).toBe("0.1.0");
+    expect(readFileSync(out, "utf8")).toContain("message=fix(manifest): ay 0.1.0 (new)\n");
+    const r3 = run({ AYSTACK_READ_TOKEN: "x" });
+    expect(r3.stdout.toString()).toContain("manifest is up to date");
+    expect(readFileSync(out, "utf8").trimEnd().split("\n").slice(-2)).toEqual(["changed=false", "message="]);
+  });
+});
