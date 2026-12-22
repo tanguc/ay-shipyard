@@ -280,11 +280,11 @@ describe("root and arguments", () => {
     }
   });
 
-  test("default components need source checkouts in release mode; refused without any change", () => {
+  test("components without release assets need source checkouts; refused without any change", () => {
     const sb = box();
     const mf = writeManifest(join(sb.root, "manifest.txt"), "0.2.0", shas);
     const before = sb.snapshot();
-    const r = sb.run(["install", "--yes", "--port", String(sb.port), "--manifest", mf, "--release-base-url", rel.url()]);
+    const r = sb.run(["install", "--yes", "--components", "gateway,bulkhead,ay", "--port", String(sb.port), "--manifest", mf, "--release-base-url", rel.url()]);
     expect(r.code).toBe(3);
     expect(r.err).toContain("bulkhead has no release assets");
     expect(r.err).toContain("ay has no release assets");
