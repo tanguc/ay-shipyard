@@ -1,0 +1,379 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { BASH, INSTALL, Releases, ROOT, Sandbox, writeManifest } from "./helpers";
+
+// installs spawn a gateway and wait for its health check
+setDefaultTimeout(120_000);
+
+let rel: Releases;
+let shas: Record<string, string>;
+const boxes: Sandbox[] = [];
+
+beforeAll(() => {
+  rel = new Releases();
+  shas = rel.make("0.2.0");
+});
+afterAll(() => rel.cleanup());
+afterEach(() => {
+  while (boxes.length) boxes.pop()!.cleanup();
+});
+
+function box(): Sandbox {
+  const sb = new Sandbox();
+  boxes.push(sb);
+  return sb;
+}
+
+// a gateway-only install; ay is the fake one the test puts in ~/.local/bin first
+function args(sb: Sandbox, ...more: string[]): string[] {
+  const mf = writeManifest(join(sb.root, "m.txt"), "0.2.0", shas);
+  return ["install", "--components", "gateway", "--port", String(sb.port), "--manifest", mf, "--release-base-url", rel.url(), ...more];
+}
+
+function fakeAy(sb: Sandbox) {
+  mkdirSync(sb.h(".local/bin"), { recursive: true });
+  copyFileSync(join(ROOT, "tests/fake-ay.sh"), sb.h(".local/bin/ay"));
+  chmodSync(sb.h(".local/bin/ay"), 0o755);
+}
+
+// bin dir on PATH, so the installer has no PATH line to ask about
+function onPath(sb: Sandbox): Record<string, string> {
+  return { PATH: `${sb.h(".local/bin")}:${sb.env.PATH}` };
+}
+
+// runs the installer on a pseudo terminal (expect ships with macOS), typing each
+// answer once its prompt shows; exit 98 means a prompt never came
+const EXPECT = `set timeout 90
+log_user 1
+spawn {*}$argv
+foreach p $env(TTY_PROMPTS) a $env(TTY_ANSWERS) {
+  expect {
+    -exact $p { send -- "$a\\r" }
+    timeout { exit 98 }
+    eof { catch wait r; exit 98 }
+  }
+}
+expect {
+  eof {}
+  timeout { exit 97 }
+}
+catch wait r
+exit [lindex $r 3]
+`;
+
+function tcl(items: string[]): string {
+  return items.map((i) => `{${i}}`).join(" ");
+}
+
+function onTty(sb: Sandbox, a: string[], prompts: string[], answers: string[], extra: Record<string, string> = {}) {
+  const script = join(sb.root, "tty.exp");
+  writeFileSync(script, EXPECT);
+  const r = Bun.spawnSync(["/usr/bin/expect", script, BASH, INSTALL, ...a], {
+    cwd: sb.home,
+    env: { ...sb.env, ...onPath(sb), ...extra, TTY_PROMPTS: tcl(prompts), TTY_ANSWERS: tcl(answers) },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const code = r.exitCode ?? -1;
+  return { code, out: r.stdout.toString() + r.stderr.toString() };
+}
+
+const ASK = "Sign in to an account now? [Y/n]";
+const HINT = "Next: run `ay login` to sign in";
+
+describe("sign in at the end of the install", () => {
+  test("on a terminal, Enter takes the default and runs ay login with the installed config", () => {
+    const sb = box();
+    fakeAy(sb);
+    const r = onTty(sb, args(sb, "--modify-rc"), [ASK], [""]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("fake ay: login");
+    const calls = sb.callsOf("ay");
+    expect(calls).toEqual([`ay\tlogin\tAY_CONFIG=${sb.h(".config/ay/config.yaml")}\tstdin_tty=1`]);
+    expect(r.out).not.toContain(HINT);
+  });
+
+  test("y runs it too", () => {
+    const sb = box();
+    fakeAy(sb);
+    expect(onTty(sb, args(sb, "--modify-rc"), [ASK], ["y"]).code).toBe(0);
+    expect(sb.callsOf("ay").length).toBe(1);
+  });
+
+  test("n skips it and prints how to run it later", () => {
+    const sb = box();
+    fakeAy(sb);
+    const r = onTty(sb, args(sb, "--modify-rc"), [ASK], ["n"]);
+    expect(r.code).toBe(0);
+    expect(sb.callsOf("ay")).toEqual([]);
+    expect(r.out).toContain(HINT);
+  });
+
+  test("the rc file question comes first, the sign-in question last", () => {
+    const sb = box();
+    fakeAy(sb);
+    const r = onTty(sb, args(sb), ["Add the ay shell functions (cc-claude-<name>) to", ASK], ["y", "n"]);
+    expect(r.code).toBe(0);
+    expect(sb.read(".zshrc")).toContain('eval "$(ay shell-init zsh)"');
+    expect(sb.callsOf("ay")).toEqual([]);
+  });
+
+  test("without a terminal nothing is asked and the next step is printed", () => {
+    const sb = box();
+    fakeAy(sb);
+    const r = sb.run(args(sb), onPath(sb));
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain(ASK);
+    expect(r.out).toContain(HINT);
+    expect(sb.callsOf("ay")).toEqual([]);
+  });
+
+  test("--yes on a terminal asks nothing", () => {
+    const sb = box();
+    fakeAy(sb);
+    const r = onTty(sb, args(sb, "--yes"), [], []);
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain(ASK);
+    expect(r.out).toContain(HINT);
+    expect(sb.callsOf("ay")).toEqual([]);
+  });
+
+  test("--no-login on a terminal asks nothing", () => {
+    const sb = box();
+    fakeAy(sb);
+    const r = onTty(sb, args(sb, "--modify-rc", "--no-login"), [], []);
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain(ASK);
+    expect(sb.callsOf("ay")).toEqual([]);
+  });
+
+  test("--login PROVIDER runs ay login for it without a prompt or a terminal on stdin", () => {
+    const sb = box();
+    fakeAy(sb);
+    const r = sb.run(args(sb, "--yes", "--login", "codex"), onPath(sb));
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain(ASK);
+    expect(r.out).toContain("fake ay: login --provider codex --yes");
+    expect(sb.callsOf("ay")).toEqual([`ay\tlogin --provider codex --yes\tAY_CONFIG=${sb.h(".config/ay/config.yaml")}\tstdin_tty=0`]);
+  });
+
+  test("--login=PROVIDER works too", () => {
+    const sb = box();
+    fakeAy(sb);
+    expect(sb.run(args(sb, "--yes", "--login=claude"), onPath(sb)).code).toBe(0);
+    expect(sb.callsOf("ay")[0]).toContain("login --provider claude --yes");
+  });
+
+  test("a failing ay login does not fail the install and says how to retry", () => {
+    const sb = box();
+    fakeAy(sb);
+    const r = sb.run(args(sb, "--yes", "--login", "claude"), { ...onPath(sb), FAKE_AY_EXIT: "3" });
+    expect(r.code).toBe(0);
+    expect(r.err).toContain("ay login did not finish (exit 3)");
+    expect(r.err).toContain("run `ay login` to try again");
+    expect(sb.run(["status"]).out).toContain("components: gateway");
+    expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
+  });
+
+  test("a failing ay login on a terminal leaves the exit code at 0 as well", () => {
+    const sb = box();
+    fakeAy(sb);
+    const r = onTty(sb, args(sb, "--modify-rc"), [ASK], ["y"], { FAKE_AY_EXIT: "1" });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("ay login did not finish (exit 1)");
+  });
+
+  test("nothing is asked or run when the gateway is not running", () => {
+    const sb = box();
+    fakeAy(sb);
+    const r = sb.run(args(sb, "--yes", "--no-service", "--login", "claude"), onPath(sb));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("start the gateway");
+    expect(sb.callsOf("ay")).toEqual([]);
+    const t = onTty(sb, args(sb, "--modify-rc", "--no-service"), [], []);
+    expect(t.out).not.toContain(ASK);
+  });
+
+  test("nothing is asked when ay is not installed", () => {
+    const sb = box();
+    const r = onTty(sb, args(sb, "--modify-rc"), [], []);
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain(ASK);
+    expect(r.out).not.toContain("Next:");
+    expect(r.out).not.toContain("shell-init");
+    expect(sb.exists(".zshrc")).toBe(false);
+  });
+
+  test("--dry-run does not run ay login", () => {
+    const sb = box();
+    fakeAy(sb);
+    const r = sb.run(args(sb, "--dry-run", "--login", "claude"), onPath(sb));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("[dry-run] run");
+    expect(sb.callsOf("ay")).toEqual([]);
+  });
+
+  test("the flags are checked", () => {
+    const sb = box();
+    expect(sb.run(args(sb, "--login", "gemini")).code).toBe(2);
+    expect(sb.run(args(sb, "--login")).code).toBe(2);
+    expect(sb.run(args(sb, "--login", "claude", "--no-login")).code).toBe(2);
+    expect(sb.run(["status", "--no-login"]).code).toBe(2);
+    expect(sb.exists(".config")).toBe(false);
+  });
+});
+
+describe("shell-init line in the rc file", () => {
+  const LINE = 'command -v ay >/dev/null && eval "$(ay shell-init zsh)"';
+  const BLOCK = `# >>> ay-shipyard >>>\nexport PATH="$HOME/.local/bin:$PATH"\n${LINE}\n# <<< ay-shipyard <<<\n`;
+
+  test("--modify-rc puts the PATH line and the shell-init line in one block", () => {
+    const sb = box();
+    fakeAy(sb);
+    writeFileSync(sb.h(".zshrc"), "alias ll='ls -l'\n");
+    const r = sb.run(args(sb, "--yes", "--modify-rc", "--no-login"));
+    expect(r.code).toBe(0);
+    expect(sb.read(".zshrc")).toBe(`alias ll='ls -l'\n${BLOCK}`);
+  });
+
+  test("with the bin dir already on PATH the block holds only the shell-init line", () => {
+    const sb = box();
+    fakeAy(sb);
+    expect(sb.run(args(sb, "--yes", "--modify-rc", "--no-login"), onPath(sb)).code).toBe(0);
+    expect(sb.read(".zshrc")).toBe(`# >>> ay-shipyard >>>\n${LINE}\n# <<< ay-shipyard <<<\n`);
+  });
+
+  test("bash gets the bash line in ~/.bash_profile", () => {
+    const sb = box();
+    fakeAy(sb);
+    expect(sb.run(args(sb, "--yes", "--modify-rc", "--no-login"), { SHELL: "/bin/bash" }).code).toBe(0);
+    expect(sb.read(".bash_profile")).toContain('eval "$(ay shell-init bash)"');
+  });
+
+  test("--yes alone prints both lines and writes nothing", () => {
+    const sb = box();
+    fakeAy(sb);
+    const r = sb.run(args(sb, "--yes", "--no-login"));
+    expect(r.out).toContain('export PATH="$HOME/.local/bin:$PATH"');
+    expect(r.out).toContain(LINE);
+    expect(sb.exists(".zshrc")).toBe(false);
+  });
+
+  test("uninstall removes the block and every other byte comes back", () => {
+    const sb = box();
+    fakeAy(sb);
+    const original = "# mine\nalias ll='ls -l'\n\nexport EDITOR=vi";
+    writeFileSync(sb.h(".zshrc"), original);
+    expect(sb.run(args(sb, "--yes", "--modify-rc", "--no-login")).code).toBe(0);
+    expect(sb.read(".zshrc")).toContain(LINE);
+    expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
+    expect(sb.read(".zshrc")).toBe(original);
+  });
+
+  test("an rc file the installer made is deleted again", () => {
+    const sb = box();
+    fakeAy(sb);
+    expect(sb.run(args(sb, "--yes", "--modify-rc", "--no-login")).code).toBe(0);
+    expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
+    expect(sb.exists(".zshrc")).toBe(false);
+  });
+
+  test("a block from an earlier run gets the line inside it, and uninstall still restores the file", () => {
+    const sb = box();
+    const original = "export A=1\n";
+    writeFileSync(sb.h(".zshrc"), original);
+    // first run without ay: PATH line only
+    expect(sb.run(args(sb, "--yes", "--modify-rc")).code).toBe(0);
+    expect(sb.read(".zshrc")).not.toContain("shell-init");
+    writeFileSync(sb.h(".zshrc"), sb.read(".zshrc") + "export LATER=1\n");
+    fakeAy(sb);
+    expect(sb.run(args(sb, "--yes", "--modify-rc", "--no-login")).code).toBe(0);
+    expect(sb.read(".zshrc")).toBe(`export A=1\n${BLOCK}export LATER=1\n`);
+    // a third run adds nothing
+    expect(sb.run(args(sb, "--yes", "--modify-rc", "--no-login")).out).toContain("nothing to do");
+    expect(sb.read(".zshrc")).toBe(`export A=1\n${BLOCK}export LATER=1\n`);
+    expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
+    expect(sb.read(".zshrc")).toBe("export A=1\nexport LATER=1\n");
+  });
+
+  test("a shell-init line the user already has is left alone", () => {
+    const sb = box();
+    fakeAy(sb);
+    const mine = 'eval "$(ay shell-init zsh)"\n';
+    writeFileSync(sb.h(".zshrc"), mine);
+    const r = sb.run(args(sb, "--yes", "--modify-rc", "--no-login"), onPath(sb));
+    expect(r.code).toBe(0);
+    expect(sb.read(".zshrc")).toBe(mine);
+  });
+
+  test("a symlinked rc file is never written through", () => {
+    const sb = box();
+    fakeAy(sb);
+    const target = join(sb.root, "dotfiles-zshrc");
+    writeFileSync(target, "export MANAGED=1\n");
+    symlinkSync(target, sb.h(".zshrc"));
+    const r = sb.run(args(sb, "--yes", "--modify-rc", "--no-login"), onPath(sb));
+    expect(r.out).toContain("is a symlink");
+    expect(r.out).toContain(LINE);
+    expect(readFileSync(target, "utf8")).toBe("export MANAGED=1\n");
+  });
+
+  test("no line for ay when ay is not installed", () => {
+    const sb = box();
+    const r = sb.run(args(sb, "--yes", "--modify-rc"));
+    expect(r.code).toBe(0);
+    expect(sb.read(".zshrc")).not.toContain("shell-init");
+  });
+
+  test("on a terminal the question is asked and a no prints the line", () => {
+    const sb = box();
+    fakeAy(sb);
+    const r = onTty(sb, args(sb, "--no-login"), ["Add the ay shell functions (cc-claude-<name>) to"], ["n"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("or rerun with --modify-rc");
+    expect(r.out).toContain(LINE);
+    expect(sb.exists(".zshrc")).toBe(false);
+  });
+});
+
+describe("README", () => {
+  const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+  const quick = readme.slice(readme.indexOf("## Quick start"), readme.indexOf("## What it installs"));
+
+  test("every option in --help has a row in the flag table", () => {
+    const help = Bun.spawnSync([BASH, INSTALL, "--help"]).stdout.toString();
+    const flags = [...help.matchAll(/^ {2}(--[a-z-]+)/gm)].map((m) => m[1]);
+    expect(flags).toContain("--login");
+    expect(flags).toContain("--no-login");
+    for (const f of flags) expect(`${f}: ${readme.includes(`| \`${f}`)}`).toBe(`${f}: true`);
+  });
+
+  test("the quick start is install, sign in, new terminal, cc-claude-<name>", () => {
+    expect(quick).toContain("curl -fsSL https://github.com/tanguc/ay-shipyard/releases/latest/download/install.sh | bash");
+    const at = (needle: string) => {
+      const i = quick.indexOf(needle);
+      expect(`${needle}: ${i >= 0}`).toBe(`${needle}: true`);
+      return i;
+    };
+    expect(at("Sign in to an account now? [Y/n]")).toBeLessThan(at("Open a new terminal"));
+    expect(at("Open a new terminal")).toBeLessThan(at("cc-claude-<name>"));
+    expect(quick).toContain("`ay login`");
+  });
+
+  test("ay-bulkhead is not said to refuse a config without a scope", () => {
+    expect(readme).not.toContain("refuses a configuration without at least one scope");
+    expect(readme).toContain("`ay login` turns it on with the first Claude pin");
+  });
+
+  test("the shell-init line and the next-step line are the ones the installer prints", () => {
+    expect(readme).toContain('command -v ay >/dev/null && eval "$(ay shell-init zsh)"');
+    expect(readme).toContain("Next: run `ay login` to sign in");
+    expect(readme).toContain("Sign in to an account now? [Y/n]");
+    expect(readFileSync(INSTALL, "utf8")).toContain("Sign in to an account now? [Y/n]");
+  });
+
+  test("no em-dashes", () => {
+    expect(readme).not.toContain("\u2014");
+  });
+});

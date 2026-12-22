@@ -74,15 +74,15 @@ aybar.min_macos=15.0
 
 # ay CLI; private repository, so downloads need GH_TOKEN or a signed-in gh
 ay.release=github
-ay.version=0.1.0
+ay.version=0.3.0
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
 ay.private=1
 ay.api=https://api.github.com/repos/tanguc/ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
-ay.sha256.aarch64=63ee87c876c7bfeb00b620d7800822e3536b71cc51adf0c29950582fc032fc30
-ay.sha256.amd64=4eb65c1d7145962ee375a0e97f95567665413dcae1dfd346f7c46b49e421b5f5
+ay.sha256.aarch64=5bfc58e4a8df73bac9e249f081714428f457e60b511a2712ee67304bd80b0b61
+ay.sha256.amd64=8c49d40f1db37bf0e4d6035102ce23f1b77fa4cef3f344b60724ef2db0f465a7
 ay.min_macos=12.0
 ay.claude_models.opus=claude-opus-5-5
 ay.claude_models.sonnet=claude-sonnet-5-5
@@ -110,7 +110,11 @@ usage: install.sh [install|uninstall|status|doctor] [options]
                          installed but not configured
   --dry-run              print every action, change nothing
   --yes                  non-interactive; answers yes to confirmations, never to sudo
-  --modify-rc            add the PATH block to the shell rc file without asking
+  --modify-rc            add the PATH block and the ay shell-init line to the shell rc
+                         file without asking
+  --no-login             do not offer to sign in to an account at the end
+  --login PROVIDER       at the end run ay login --provider PROVIDER without asking
+                         (claude, codex, copilot or antigravity; opens the browser)
   --no-service           do not write or load LaunchAgents
   --adopt                take over an existing install not made by ay-shipyard
                          (backs it up first; uninstall restores it)
@@ -417,6 +421,8 @@ LOGBOOK_RECEIVER=""
 DRY_RUN=0
 YES=0
 MODIFY_RC=0
+NO_LOGIN=0
+LOGIN_PROVIDER=""
 NO_SERVICE=0
 ADOPT=0
 FORCE=0
@@ -467,6 +473,9 @@ parse_args() {
 		--dry-run) DRY_RUN=1 ;;
 		--yes | -y) YES=1 ;;
 		--modify-rc) MODIFY_RC=1 ;;
+		--no-login) NO_LOGIN=1 ;;
+		--login) need_arg "$1" $#; LOGIN_PROVIDER=$2; shift ;;
+		--login=*) LOGIN_PROVIDER=${1#*=} ;;
 		--no-service) NO_SERVICE=1 ;;
 		--adopt) ADOPT=1 ;;
 		--force) FORCE=1 ;;
@@ -516,6 +525,21 @@ parse_args() {
 	fi
 	if [ "$PURGE" = 1 ] && [ "$CMD" != uninstall ]; then
 		printf 'error: --purge only applies to uninstall\n' >&2
+		exit 2
+	fi
+	if [ -n "$LOGIN_PROVIDER" ]; then
+		case "$LOGIN_PROVIDER" in claude | codex | copilot | antigravity) ;; *)
+			printf 'error: --login takes claude, codex, copilot or antigravity\n' >&2
+			exit 2
+			;;
+		esac
+	fi
+	if [ -n "$LOGIN_PROVIDER" ] && [ "$NO_LOGIN" = 1 ]; then
+		printf 'error: --login and --no-login contradict each other\n' >&2
+		exit 2
+	fi
+	if { [ -n "$LOGIN_PROVIDER" ] || [ "$NO_LOGIN" = 1 ]; } && [ "$CMD" != install ]; then
+		printf 'error: --login and --no-login only apply to install\n' >&2
 		exit 2
 	fi
 	return 0
@@ -2984,48 +3008,106 @@ rc_line() {
 	fi
 }
 
+# the line that defines the cc-* shell functions; ay picks zsh or bash itself
+# from $SHELL, so zsh is the fallback here too
+shell_init_line() {
+	local name=zsh
+	[ "$(basename "${SHELL:-}")" = bash ] && name=bash
+	# shellcheck disable=SC2016
+	printf 'command -v ay >/dev/null && eval "$(ay shell-init %s)"\n' "$name"
+}
+
+# ay is installed, or this dry run would install it
+ay_present() {
+	[ -x "$BIN_DIR/ay" ] && return 0
+	[ "$DRY_RUN" = 1 ] && contains_word "$COMPONENTS" ay && ! contains_word "$SKIP_COMPONENTS" ay
+}
+
+# one marked block in the rc file holds the PATH line and the ay shell-init line;
+# uninstall removes the whole block, so a line added to it later goes with it
 apply_path() {
-	local rc line created=0 addnl=0 last
-	case ":${PATH:-}:" in *":$BIN_DIR:"*) return 0 ;; esac
+	local rc path_line="" init_line="" lines question what lead="" noun="this line" created=0 addnl=0 last inblock=0 n tmp
+	case ":${PATH:-}:" in *":$BIN_DIR:"*) ;; *) path_line=$(rc_line) ;; esac
+	if ay_present; then init_line=$(shell_init_line); fi
+	[ -n "$path_line" ] || [ -n "$init_line" ] || return 0
 	step "PATH"
-	line=$(rc_line)
 	if ! rc=$(rc_file); then
-		say "$BIN_DIR is not on your PATH. Add this line to your shell startup file:"
-		say "  $line"
+		if [ -n "$path_line" ]; then
+			say "$BIN_DIR is not on your PATH. Add this line to your shell startup file:"
+			say "  $path_line"
+		fi
+		if [ -n "$init_line" ]; then
+			say "For the cc-* shell functions, add this line to your shell startup file, after the PATH line:"
+			say "  $init_line"
+		fi
 		return 0
 	fi
 	if [ -f "$rc" ] && grep -q '^# >>> ay-shipyard >>>' "$rc"; then
-		return 0
+		# the block is there already; only a missing shell-init line can still go in
+		inblock=1
+		path_line=""
+	fi
+	if [ -n "$init_line" ] && [ -f "$rc" ] && grep -q 'ay shell-init' "$rc"; then
+		init_line=""
+	fi
+	[ -n "$path_line" ] || [ -n "$init_line" ] || return 0
+	lines="$path_line"
+	if [ -n "$init_line" ]; then lines="${lines:+$lines
+}$init_line"; fi
+	if [ -n "$path_line" ]; then lead="$BIN_DIR is not on your PATH. "; fi
+	if [ -n "$path_line" ] && [ -n "$init_line" ]; then
+		noun="these lines"
+		question="Add $BIN_DIR to PATH and the ay shell functions to $rc?"
+		what="$BIN_DIR to PATH and the ay shell-init line to $rc (open a new terminal to use them)"
+	elif [ -n "$path_line" ]; then
+		question="Add $BIN_DIR to PATH in $rc?"
+		what="$BIN_DIR to PATH in $rc (open a new terminal to use it)"
+	else
+		question="Add the ay shell functions (cc-claude-<name>) to $rc?"
+		what="the ay shell-init line to $rc (open a new terminal to use the cc-* functions)"
 	fi
 	if [ -L "$rc" ]; then
-		say "$BIN_DIR is not on your PATH. $rc is a symlink, so ay-shipyard leaves it alone; add this line where it points:"
-		say "  $line"
+		say "${lead}$rc is a symlink, so ay-shipyard leaves it alone; add $noun where it points:"
+		printf '%s\n' "$lines" | sed 's/^/  /'
 		return 0
 	fi
 	if [ "$MODIFY_RC" != 1 ]; then
-		if [ "$YES" = 1 ] || ! ask_yes_no "Add $BIN_DIR to PATH in $rc?"; then
-			say "$BIN_DIR is not on your PATH. Add this line to $rc (or rerun with --modify-rc):"
-			say "  $line"
+		if [ "$YES" = 1 ] || ! ask_yes_no "$question"; then
+			say "${lead}Add $noun to $rc (or rerun with --modify-rc):"
+			printf '%s\n' "$lines" | sed 's/^/  /'
 			return 0
 		fi
 	fi
 	if [ "$DRY_RUN" = 1 ]; then
-		dry "add the ay-shipyard PATH block to $rc"
+		dry "add ${what%% (*}"
 		return 0
 	fi
-	if [ ! -e "$rc" ]; then
-		created=1
-	elif [ -s "$rc" ]; then
-		last=$(tail -c 1 "$rc" | od -An -c | tr -d ' ')
-		[ "$last" = '\n' ] || addnl=1
+	if [ "$inblock" = 1 ]; then
+		# before the closing marker, every other byte of the file stays
+		n=$(grep -n '^# <<< ay-shipyard <<<' "$rc" | head -n 1 | cut -d: -f1)
+		[ -n "$n" ] || die "cannot find the end of the ay-shipyard block in $rc"
+		tmp="$TMP_ROOT/rc.new"
+		{
+			head -n $((n - 1)) "$rc"
+			printf '%s\n' "$init_line"
+			tail -n +"$n" "$rc"
+		} >"$tmp" || die "cannot write $rc"
+		cat "$tmp" >"$rc" || die "cannot write $rc"
+	else
+		if [ ! -e "$rc" ]; then
+			created=1
+		elif [ -s "$rc" ]; then
+			last=$(tail -c 1 "$rc" | od -An -c | tr -d ' ')
+			[ "$last" = '\n' ] || addnl=1
+		fi
+		{
+			[ "$addnl" = 1 ] && printf '\n'
+			printf '# >>> ay-shipyard >>>\n%s\n# <<< ay-shipyard <<<\n' "$lines"
+		} >>"$rc" || die "cannot write $rc"
+		inv_put rcblock "$rc" - - - shipyard rc "created=$created,addnl=$addnl"
 	fi
-	{
-		[ "$addnl" = 1 ] && printf '\n'
-		printf '# >>> ay-shipyard >>>\n%s\n# <<< ay-shipyard <<<\n' "$line"
-	} >>"$rc" || die "cannot write $rc"
-	inv_put rcblock "$rc" - - - shipyard rc "created=$created,addnl=$addnl"
 	CHANGES=$((CHANGES + 1))
-	say "added $BIN_DIR to PATH in $rc (open a new terminal to use it)"
+	say "added $what"
 }
 
 print_summary() {
@@ -3048,7 +3130,9 @@ print_summary() {
 		printf 'Use it from Claude Code:\n'
 		printf '  export ANTHROPIC_BASE_URL=http://127.0.0.1:%s\n' "$PORT"
 		printf '  export ANTHROPIC_AUTH_TOKEN=%s\n' "$CLIENT_KEY"
-		printf 'Sign in to a provider: %s -config %s -claude-login\n' "$BIN_DIR/ay-gateway" "$GW_CONFIG"
+		if ! ay_present; then
+			printf 'Sign in to a provider: %s -config %s -claude-login\n' "$BIN_DIR/ay-gateway" "$GW_CONFIG"
+		fi
 	fi
 	if [ "$MGMT_FILE_NEW" = 1 ]; then
 		printf '\nGateway management key: stored in %s (mode 0600), not shown.\n' "$MGMT_KEY_FILE"
@@ -3056,6 +3140,80 @@ print_summary() {
 		printf 'the AyBar gateway switches and ay login. README: "Management key".\n'
 	fi
 	print_approvals
+}
+
+# a terminal to ask on; prompts go there, never to the piped script on stdin
+can_prompt() {
+	[ -t 1 ] && { : </dev/tty; } 2>/dev/null
+}
+
+gateway_answers() {
+	local key code
+	[ -f "$GW_CONFIG" ] || return 1
+	key=$(first_client_key "$GW_CONFIG")
+	[ -n "$key" ] || return 1
+	code=$(printf 'header = "Authorization: Bearer %s"\n' "$key" |
+		curl -s -o /dev/null -w '%{http_code}' --max-time 3 -K - "http://127.0.0.1:$PORT/v1/models" 2>/dev/null || true)
+	[ "$code" = 200 ]
+}
+
+login_hint() {
+	say "Next: run \`ay login\` to sign in"
+	case ":${PATH:-}:" in *":$BIN_DIR:"*) ;; *)
+		say "(ay is in $BIN_DIR, which is not on your PATH yet: use $BIN_DIR/ay login until you open a new terminal)"
+		;;
+	esac
+}
+
+# ay login with the installed ay and the ay config this run wrote. A failure
+# is reported and never fails the install: everything is in place by now
+run_ay_login() {
+	local rc=0 in=$1
+	shift
+	log_line "ay login $*"
+	# Ctrl-C ends ay login, not the installer
+	trap ':' INT
+	AY_CONFIG="$AY_CONFIG" "$BIN_DIR/ay" login "$@" <"$in" || rc=$?
+	trap 'exit 130' INT
+	if [ "$rc" != 0 ]; then
+		log_line "ay login exited $rc"
+		printf "ay login did not finish (exit %s). The install is complete; run \`ay login\` to try again.\n" "$rc" >&2
+	fi
+	return 0
+}
+
+# the last thing install does: sign in to an account with the ay it just installed
+offer_login() {
+	local answer=""
+	ay_present || return 0
+	if [ "$DRY_RUN" = 1 ]; then
+		[ -z "$LOGIN_PROVIDER" ] || dry "run $BIN_DIR/ay login --provider $LOGIN_PROVIDER --yes"
+		return 0
+	fi
+	[ -x "$BIN_DIR/ay" ] || return 0
+	if [ -z "$LOGIN_PROVIDER" ] && { [ "$NO_LOGIN" = 1 ] || [ "$YES" = 1 ] || ! can_prompt; }; then
+		login_hint
+		return 0
+	fi
+	if ! contains_word "$(state_get components)" gateway; then
+		login_hint
+		return 0
+	fi
+	if ! gateway_answers; then
+		say "Next: start the gateway ($BIN_DIR/ay-gateway -config $GW_CONFIG), then run \`ay login\` to sign in"
+		return 0
+	fi
+	if [ -n "$LOGIN_PROVIDER" ]; then
+		run_ay_login /dev/null --provider "$LOGIN_PROVIDER" --yes
+		return 0
+	fi
+	printf '\nSign in to an account now? [Y/n] ' >/dev/tty
+	IFS= read -r answer </dev/tty || answer=n
+	case "$answer" in
+	'' | y | Y | yes | YES | Yes) run_ay_login /dev/tty ;;
+	*) login_hint ;;
+	esac
+	return 0
 }
 
 # what macOS may ask once everything is in place; the installer never removes a
@@ -3162,6 +3320,7 @@ cmd_install() {
 	apply_path
 	STEP="done"
 	print_summary
+	offer_login
 }
 
 # --- uninstall --------------------------------------------------------------

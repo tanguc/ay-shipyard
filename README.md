@@ -25,14 +25,20 @@ curl -fsSL https://github.com/tanguc/ay-shipyard/releases/latest/download/instal
 
 Use `bash`, not `sh`: macOS's `sh` is bash in POSIX mode and works too, but a system where `sh` is another shell doesn't. The whole script is one brace group that bash reads to the end before running anything, so a download cut short is a syntax error and changes nothing.
 
-At the end of a fresh gateway install it prints the generated client key once, with the two variables Claude Code needs:
+Then:
+
+1. Run the installer. At the end it asks `Sign in to an account now? [Y/n]`. Answer yes and `ay login` opens the browser, names the account from its email and writes it into the ay config. If you skip it, or there's no terminal, run `ay login` yourself later.
+2. Open a new terminal, so the `cc-` functions exist (the installer offers to add the line that defines them to your `~/.zshrc`).
+3. Run `cc-claude-<name>`, with the name `ay login` printed.
+
+On a fresh gateway install it also prints the generated client key once, with the two variables Claude Code needs if you use the gateway without `ay`:
 
 ```sh
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8317
 export ANTHROPIC_AUTH_TOKEN=<the key>
 ```
 
-Then sign in to a provider with `~/.local/bin/ay-gateway -config ~/.config/ay-gateway/config.yaml -claude-login`.
+`--no-login` skips the question. `--login claude` (or `codex`, `copilot`, `antigravity`) runs `ay login --provider <it> --yes` at the end without asking; it still opens the browser on this Mac. A failed `ay login` never fails the install: it says how to run it again.
 
 ### The ay CLI is private
 
@@ -81,7 +87,7 @@ The gateway searches `<plugins.dir>/darwin/<goarch>/` first, then `<plugins.dir>
 
 A plugin only loads in the gateway version it was compiled against. A plugin release says which one in its `compat.txt` (`gateway=<version>`), and the manifest repeats it as `<plugin>.gateway`. The installer refuses a plugin whose version differs from the gateway it installs or already installed: first from the manifest, before any download, then from the release's own `compat.txt`, before any file changes. In build mode it reads the `github.com/tanguc/ay-gateway` pin in the plugin's `go.mod` instead, and refuses a checkout with a `go.work` or a `replace` for ay-gateway, because its gateway version can't be checked. A gateway upgrade alone is refused while an installed plugin is built for the old gateway; add the plugin to `--components` to move both.
 
-ay-bulkhead is installed but left disabled (`plugins.configs.account-scope.enabled: false`): it refuses a configuration without at least one scope besides the default one, and only you know your scopes. Its README explains the configuration. Once you've added a scope, set `enabled: true` and add `require: ["account-scope"]` under `plugins`.
+ay-bulkhead is installed but left disabled (`plugins.configs.account-scope.enabled: false`, no `plugins.require`). `ay login` turns it on with the first Claude pin (ay-bulkhead 0.2.0 and later accept a configuration with pins only); to write scopes by hand instead, see its README, then set `enabled: true` and add `require: ["account-scope"]` under `plugins`.
 
 ### ay-logbook
 
@@ -152,8 +158,10 @@ install.sh [install|uninstall|status|doctor] [options]
 | `--prefix DIR` | binaries in `DIR/bin`, plugins in `DIR/share/ay-gateway/plugins`, default `~/.local`; remembered, and changing it needs an uninstall first |
 | `--logbook-receiver H` | `user@IP` of the logbook receiver |
 | `--dry-run` | print every action and change nothing: no download, no build, no file, no log, no launchctl call that changes state |
-| `--yes` | never prompt; confirms `--purge`; does not edit your shell rc file and never agrees to sudo |
-| `--modify-rc` | add the PATH block to your shell rc file without asking |
+| `--yes` | never prompt (no sign-in question either); confirms `--purge`; does not edit your shell rc file and never agrees to sudo |
+| `--modify-rc` | add the PATH block and the `ay shell-init` line to your shell rc file without asking |
+| `--no-login` | don't ask to sign in to an account at the end |
+| `--login PROVIDER` | at the end run `ay login --provider PROVIDER --yes` without asking; `claude`, `codex`, `copilot` or `antigravity` |
 | `--no-service` | write no LaunchAgents; the gateway is started by you |
 | `--adopt` | take over files of an install ay-shipyard didn't make, after backing them up |
 | `--force` | replace or remove files ay-shipyard wrote that were changed since |
@@ -246,15 +254,18 @@ With sudo allowed it runs `sudo -v` once and then one `sudo` command per step, p
 
 **Downloads.** Every archive's SHA-256 must match both the release's `checksums.txt` and the pin in the manifest; on a mismatch nothing is installed. A plugin's `compat.txt` must name the gateway being installed. Everything is downloaded, verified, unpacked and built in a temp directory before the first file in your home changes. Archives (tar.gz and zip) with absolute or `..` paths are refused, binaries must be Mach-O files for this CPU, and AyBar must carry the bundle id `com.tanguc.aybar`. Only `https://` and `file://` URLs are followed. Quarantine flags are left as they are (see Privacy & Security above). Release binaries are ad-hoc signed by their own release jobs; binaries and dylibs built locally are ad-hoc signed by the installer (`codesign -s - --force`). The installer checks the CPU (arm64 or x86_64, and installs the arm64 build when the shell runs under Rosetta) and the minimum macOS version per component; a default component this Mac is too old for (AyBar needs macOS 15) is skipped with a note.
 
-**PATH.** When `~/.local/bin` isn't on PATH, the installer offers to add this block to `~/.zshrc` (zsh, the default) or `~/.bash_profile` (bash):
+**PATH and shell functions.** One marked block in your rc file (`~/.zshrc` for zsh, the default, or `~/.bash_profile` for bash) holds up to two lines. The PATH line is there when `~/.local/bin` isn't on PATH, and the `ay shell-init` line, which defines the `cc-` functions such as `cc-claude-<name>`, is there when `ay` is installed:
 
 ```sh
 # >>> ay-shipyard >>>
 export PATH="$HOME/.local/bin:$PATH"
+command -v ay >/dev/null && eval "$(ay shell-init zsh)"
 # <<< ay-shipyard <<<
 ```
 
-It asks on a terminal, adds it with `--modify-rc`, and with `--yes` alone only prints the line. It is added once, and uninstall removes exactly those lines, restoring the file byte for byte (including a missing final newline, and deleting the file if the installer created it). An rc file that is a symlink, for example one managed by a dotfiles tool, is never written through.
+(`bash` instead of `zsh` in a bash rc file.) The installer asks on a terminal, adds the lines with `--modify-rc`, and with `--yes` alone only prints them. The block is added once, and a later run that finds it without the `ay shell-init` line adds just that line inside it; a rc file that already has an `ay shell-init` line of yours gets none. Uninstall removes the whole block and nothing else, restoring the file byte for byte (including a missing final newline, and deleting the file if the installer created it). An rc file that is a symlink, for example one managed by a dotfiles tool, is never written through.
+
+**Sign-in.** The question at the end of an install, or `--login`, runs the installed `~/.local/bin/ay login` with `AY_CONFIG` set to the config it wrote and its output shown as it comes. It runs only when `ay` is installed and the gateway answers `/v1/models`; otherwise, and with `--yes`, `--no-login` or no terminal, the installer prints ``Next: run `ay login` to sign in``. Ctrl-C ends `ay login`, not the installer, and whatever `ay login` exits with, the install keeps its own exit code. The sign-in itself (browser, account name, pin) is `ay`'s, see its README.
 
 **LaunchAgents.** The labels are `com.tanguc.ay-gateway`, `com.tanguc.ay-logbook-writer` and `com.tanguc.ay-logbook-sender`. An install keeps the labels it was made with: an older install under other labels is upgraded and uninstalled under those, read from its state manifest. `AY_SHIPYARD_LABEL_PREFIX` sets another prefix for a fresh install (a throwaway label for a real launchd test, say); changing it on an installed machine needs an uninstall first. A job with another label, like a `local.ay-gateway` you run yourself, is never touched; only the port check notices it when it holds the same port. The installer writes the plist with absolute paths (launchd doesn't expand `~`), boots out a loaded job with the same label, then runs `launchctl bootstrap gui/<uid>` and `kickstart`, and waits for the health check. Uninstall boots the jobs out before it removes their binaries. When HOME or the install paths sit on an external volume it warns that launchd jobs may be denied access at login.
 
@@ -273,7 +284,7 @@ It asks on a terminal, adds it with `--modify-rc`, and with `--yes` alone only p
 ./install.sh uninstall --purge    # remove those too (asks, or --yes)
 ```
 
-Uninstall stops the agents, removes every file in the state manifest (newest first), restores backups of files it had taken over, removes the PATH block and the directories it created once they are empty, then deletes its own state and log.
+Uninstall stops the agents, removes every file in the state manifest (newest first), restores backups of files it had taken over, removes the rc block and the directories it created once they are empty, then deletes its own state and log.
 
 - A file changed since install is kept and reported, and the state manifest stays so a later `uninstall --force` can finish.
 - Configs and the auth dir are kept unless `--purge`. A kept gateway config still starts with the `# written by ay-shipyard` header, so a later install reuses it, with the same client key.
@@ -300,7 +311,7 @@ AY_SHIPYARD_E2E=1 bun test tests/e2e.test.ts
 AY_SHIPYARD_DENYLIST=~/.config/ay-shipyard/denylist bun test tests/lint.test.ts   # extra private patterns, one per line
 ```
 
-The suite is TypeScript under `bun test`. Every test runs `install.sh` with `/bin/bash` (3.2) as a subprocess, with `HOME` set to a fresh directory under `/tmp` and a PATH that starts with `tests/stubs/`. The stubs replace `launchctl`, `sudo`, `lsof`, `codesign`, `pgrep`, `go`, `gh`, `tuist`, `xcodebuild`, `xcode-select`, `diskutil`, and on demand `id`, `uname`, `sw_vers`, `sysctl` and `df`; `curl` and `xattr` pass through to the real tools and log their calls, and the `curl` stub keeps any config it reads on stdin so tests can check the token headers that never reach the command line. Every stub logs its arguments, and tests assert on that log: sudo never called, bootstrap after the plist exists, bootout before a plist is replaced. The `launchctl` stub keeps loaded jobs in the test's own directory and starts their programs, so a fake gateway (`tests/fake-gateway`, a small Go server built once into `tests/.cache`) really answers `/v1/models`. Release fixtures are real tarballs and zips for every component, with `checksums.txt` and `compat.txt`, served over `file://`, plus a copy laid out like the GitHub API for the private `ay`. The sudo and uninstall prompts are answered on a pseudo terminal (`script`). Many tests compare a snapshot of the whole temp HOME before and after.
+The suite is TypeScript under `bun test`. Every test runs `install.sh` with `/bin/bash` (3.2) as a subprocess, with `HOME` set to a fresh directory under `/tmp` and a PATH that starts with `tests/stubs/`. The stubs replace `launchctl`, `sudo`, `lsof`, `codesign`, `pgrep`, `go`, `gh`, `tuist`, `xcodebuild`, `xcode-select`, `diskutil`, and on demand `id`, `uname`, `sw_vers`, `sysctl` and `df`; `curl` and `xattr` pass through to the real tools and log their calls, and the `curl` stub keeps any config it reads on stdin so tests can check the token headers that never reach the command line. Every stub logs its arguments, and tests assert on that log: sudo never called, bootstrap after the plist exists, bootout before a plist is replaced. The `launchctl` stub keeps loaded jobs in the test's own directory and starts their programs, so a fake gateway (`tests/fake-gateway`, a small Go server built once into `tests/.cache`) really answers `/v1/models`. The login tests put a fake `ay` (`tests/fake-ay.sh`) in `~/.local/bin`, which logs its arguments and never signs in to anything. Release fixtures are real tarballs and zips for every component, with `checksums.txt` and `compat.txt`, served over `file://`, plus a copy laid out like the GitHub API for the private `ay`. The sudo, uninstall, rc file and sign-in prompts are answered on a pseudo terminal (`expect`). Many tests compare a snapshot of the whole temp HOME before and after.
 
 Nothing in the suite touches the real HOME, real launchd, real sudo, `/Applications` (`AY_SHIPYARD_APPLICATIONS_DIR` points at a temp directory) or the ports 8317, 8319 and 8320.
 
