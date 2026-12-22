@@ -34,7 +34,7 @@ Then:
 1. Run the installer. At the end it asks `Sign in to an account now? [Y/n]`. Answer yes and `ay login` opens the browser, names the account from its email and writes it into the ay config. If you skip it, or there's no terminal, run `ay login` yourself later.
 2. Run `ay`. The first Claude account you sign in is the default, so plain `ay` starts Claude Code on it, and `ay <name>` starts another account. If the installer added `~/.local/bin` to your `PATH`, open a new terminal first.
 
-No shell functions are needed. If you want one `cc-<profile>` command per profile anyway, run the installer with `--shell-functions`.
+No shell functions are needed: every profile also gets an `ay-<name>` command in `~/.local/bin` (`ay-gmail` runs `ay gmail`), made by `ay links` during the install and by `ay login` for each new account. If you want shell functions on top, run the installer with `--shell-functions`.
 
 On a fresh gateway install it also prints the generated client key once, with the two variables Claude Code needs if you use the gateway without `ay`:
 
@@ -61,7 +61,7 @@ With neither, a default install skips `ay` with a note and installs the rest; `-
 | ay-gateway | `gateway` | `~/.local/bin/ay-gateway`, `~/.config/ay-gateway/config.yaml`, LaunchAgent `com.tanguc.ay-gateway` |
 | ay-bulkhead | `bulkhead` | `~/.local/share/ay-gateway/plugins/darwin/<arch>/account-scope.dylib` |
 | ay-logbook | `logbook` | `archive.dylib` next to the other plugins, `~/.local/bin/archive-{write,send,usage}`, `~/.config/llm-archive/archive.yaml`, LaunchAgents `com.tanguc.ay-logbook-writer` and `com.tanguc.ay-logbook-sender` |
-| ay CLI | `ay` | `~/.local/bin/ay`, `~/.config/ay/config.yaml` |
+| ay CLI | `ay` | `~/.local/bin/ay`, `~/.config/ay/config.yaml`, and the `~/.local/bin/ay-<name>` symlinks `ay links` makes, one per profile |
 | management key | with `gateway` | `~/.config/ay/main.management-key`, and an entry in `~/.aybar/credentials.json` when AyBar is installed (see Management key) |
 | install ID | with telemetry on | `~/.config/ay/install-id` (mode 0600), a random UUID sent with the install statistics (see Telemetry); removed by `uninstall` |
 | AyBar | `aybar` (or `ay-bar`, its repository name) | `/Applications/AyBar.app`, or `~/Applications/AyBar.app` (see sudo below) |
@@ -102,7 +102,7 @@ The logbook needs a receiver to ship its data. Without `--logbook-receiver user@
 
 The starter `~/.config/ay/config.yaml` has one gateway (`main`, the installed one, with `management_key_file: ~/.config/ay/main.management-key`) and one profile (`claude`, run it with `ay claude`). The Claude model IDs come from the manifest. ay reads the client key from the gateway config on every run, and the management key from that file.
 
-Plain `ay` and `ay <name>` need ay 0.4.0 or later. `ay login` (version 0.3.0 and later) adds an `accounts:` entry and, for a Claude account, a `claude-<name>` profile to this file, and rewrites it in its own layout (blank lines go, comments stay). ay-shipyard doesn't count that as an edit of yours, see Config files below.
+After installing ay the installer runs `ay links` as you, which puts one `ay-<name>` symlink to `ay` per profile in `~/.local/bin` (`ay-claude` for the starter profile; `ay login` adds `ay-<account>` later). `ay links` never touches a file that is not a symlink to ay, such as `ay-gateway`, it skips it with a warning. The links it made are recorded in the state manifest. With a `--prefix` whose `bin` you can't write without sudo, no links are made. Plain `ay` and `ay <name>` need ay 0.4.0 or later, the `ay-<name>` commands 0.8.0. `ay login` (version 0.3.0 and later) adds an `accounts:` entry and, for a Claude account, a `claude-<name>` profile to this file, and rewrites it in its own layout (blank lines go, comments stay). ay-shipyard doesn't count that as an edit of yours, see Config files below.
 
 ## Management key
 
@@ -167,7 +167,7 @@ install.sh [install|uninstall|status|doctor] [options]
 | `--dry-run` | print every action and change nothing: no download, no build, no file, no log, no launchctl call that changes state |
 | `--yes` | never prompt (no sign-in question either); confirms `--purge`; does not edit your shell rc file and never agrees to sudo |
 | `--modify-rc` | add the PATH block to your shell rc file without asking |
-| `--shell-functions` | also put the `ay shell-init` line, which defines the `cc-<profile>` functions, in that block; plain `ay` and `ay <name>` don't need them |
+| `--shell-functions` | also put the `ay shell-init` line, which defines the ay shell functions, in that block; `ay`, `ay <name>` and the `ay-<name>` commands don't need them |
 | `--no-login` | don't ask to sign in to an account at the end |
 | `--login PROVIDER` | at the end run `ay login --provider PROVIDER --yes` without asking; `claude`, `codex`, `copilot` or `antigravity` |
 | `--no-service` | write no LaunchAgents; the gateway is started by you |
@@ -270,7 +270,7 @@ export PATH="$HOME/.local/bin:$PATH"
 # <<< ay-shipyard <<<
 ```
 
-`ay` and `ay <name>` need nothing more. With `--shell-functions`, and when `ay` is installed, the block also holds the `ay shell-init` line, which defines the `cc-` functions such as `cc-claude-<name>`:
+`ay`, `ay <name>` and the `ay-<name>` commands need nothing more. With `--shell-functions`, and when `ay` is installed, the block also holds the `ay shell-init` line, which defines the ay shell functions (one per profile, named after the config's `shell_prefix`):
 
 ```sh
 # >>> ay-shipyard >>>
@@ -302,7 +302,8 @@ command -v ay >/dev/null && eval "$(ay shell-init zsh)"
 
 Uninstall stops the agents, removes every file in the state manifest (newest first), restores backups of files it had taken over, removes the rc block and the directories it created once they are empty, then deletes its own state and log.
 
-- A file changed since install is kept and reported, and the state manifest stays so a later `uninstall --force` can finish.
+- A file changed since install is kept and reported, and the state manifest stays so a later `uninstall --force` can finish. A recorded `ay-<name>` link that is no longer a link to `ay` counts as changed.
+- When the `ay` it removes is the one it installed, the `ay-<name>` links `ay login` made after the install go too: symlinks in the bin dir whose target is `ay` (or the path of that `ay`). Regular files and links to anything else stay.
 - Configs and the auth dir are kept unless `--purge`. A kept gateway config still starts with the `# written by ay-shipyard` header, so a later install reuses it, with the same client key.
 - `--purge` deletes only what ay-shipyard created: an auth dir that existed before, or a config that was yours before `--adopt`, is left in place and reported.
 - Service logs the agents wrote are removed; other files in the log directories are kept unless `--purge`.

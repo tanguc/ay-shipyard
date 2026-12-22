@@ -74,15 +74,15 @@ aybar.min_macos=15.0
 
 # ay CLI; private repository, so downloads need GH_TOKEN or a signed-in gh
 ay.release=github
-ay.version=0.4.1
+ay.version=0.8.0
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
 ay.private=1
 ay.api=https://api.github.com/repos/tanguc/ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
-ay.sha256.aarch64=3fe3d9d0668ae115cf19701855636a7d7dd7647c807abeb255fa9895adbb4760
-ay.sha256.amd64=7dc44929b2def78c9be7888b51caacd4ca68ffff140539a7c436fd4a6a6ed38c
+ay.sha256.aarch64=cbddd09441ced61cc455219537cad0c0a3f23e5587b4db96b97968c04ae791b4
+ay.sha256.amd64=ba117939aafd55084135e9810a528ad1ca945e2586e4a9eaa7d5ee226018f773
 ay.min_macos=12.0
 ay.claude_models.opus=claude-opus-5-5
 ay.claude_models.sonnet=claude-sonnet-5-5
@@ -111,8 +111,8 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --dry-run              print every action, change nothing
   --yes                  non-interactive; answers yes to confirmations, never to sudo
   --modify-rc            add the PATH block to the shell rc file without asking
-  --shell-functions      also add the ay shell-init line (cc-<profile> functions) to
-                         that block; ay and ay <name> need no functions
+  --shell-functions      also add the ay shell-init line (shell functions) to that
+                         block; ay, ay <name> and the ay-<name> commands need none
   --no-login             do not offer to sign in to an account at the end
   --login PROVIDER       at the end run ay login --provider PROVIDER without asking
                          (claude, codex, copilot or antigravity; opens the browser)
@@ -2942,6 +2942,88 @@ apply_ay() {
 	rendered="$TMP_ROOT/ay-config.yaml"
 	render_ay_config >"$rendered"
 	put_config "$rendered" "$AY_CONFIG" ay || true
+	apply_ay_links
+}
+
+# the ay-* symlinks in BIN_DIR to the ay there, as ay links makes them
+ay_links() {
+	local f t
+	for f in "$BIN_DIR"/ay-*; do
+		[ -L "$f" ] || continue
+		t=$(readlink "$f")
+		case "$t" in ay | "$BIN_DIR/ay") printf '%s\n' "$f" ;; esac
+	done
+}
+
+# one ay-<profile> command per profile, made by the installed ay as the user;
+# the links it adds are recorded, so uninstall removes exactly those
+apply_ay_links() {
+	local before out rc=0 f
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "run $BIN_DIR/ay links"
+		return 0
+	fi
+	[ -x "$BIN_DIR/ay" ] || return 0
+	if [ ! -w "$BIN_DIR" ]; then
+		say "$BIN_DIR is not writable without sudo: no ay-* commands; run ay links there yourself if you want them"
+		return 0
+	fi
+	before=$(ay_links)
+	log_line "ay links"
+	out=$(AY_CONFIG="$AY_CONFIG" "$BIN_DIR/ay" links 2>&1) || rc=$?
+	if [ -n "$out" ]; then
+		printf '%s\n' "$out" | while IFS= read -r f; do
+			log_line "ay links: $f"
+			say "  $f"
+		done
+	fi
+	if [ "$rc" != 0 ]; then
+		warn "ay links exited $rc; the ay-* commands may be missing, run ay links to try again"
+	fi
+	while IFS= read -r f; do
+		[ -n "$f" ] || continue
+		inv_get "$f" >/dev/null && continue
+		case "
+$before
+" in *"
+$f
+"*) continue ;; esac
+		inv_put link "$f" "link:$(readlink "$f")" created - ay bin
+		# an older ay put back by a rollback does not know its ay-* names
+		ROLLBACK="${ROLLBACK}${f}|-
+"
+		CHANGES=$((CHANGES + 1))
+	done <<LINKS
+$(ay_links)
+LINKS
+}
+
+# uninstall: the ay this removes leaves behind the ay-* links ay login made after
+# the install; remove those too, never another file
+remove_ay_links() {
+	local entry f
+	entry=$(inv_get "$BIN_DIR/ay") || return 0
+	# an ay that was there before ay-shipyard comes back, and its links work again
+	[ "$(printf '%s' "$entry" | cut -f5)" = - ] || return 0
+	if [ -e "$BIN_DIR/ay" ] && [ "$(any_sha "$BIN_DIR/ay")" != "$(printf '%s' "$entry" | cut -f3)" ] && [ "$FORCE" != 1 ]; then
+		return 0
+	fi
+	while IFS= read -r f; do
+		[ -n "$f" ] || continue
+		inv_get "$f" >/dev/null && continue
+		if [ "$DRY_RUN" = 1 ]; then
+			dry "remove $f (an ay link made by ay login)"
+			continue
+		fi
+		if rm -f "$f"; then
+			log_line "removed $f"
+			say "removed $f"
+		else
+			keep_note "$f could not be removed; it links to the ay this uninstall removes"
+		fi
+	done <<LINKS
+$(ay_links)
+LINKS
 }
 
 AYBAR_INSTALLED=0
@@ -3086,7 +3168,7 @@ rc_line() {
 	fi
 }
 
-# the line that defines the cc-* shell functions; ay picks zsh or bash itself
+# the line that defines the ay shell functions; ay picks zsh or bash itself
 # from $SHELL, so zsh is the fallback here too
 shell_init_line() {
 	local name=zsh
@@ -3116,7 +3198,7 @@ apply_path() {
 			say "  $path_line"
 		fi
 		if [ -n "$init_line" ]; then
-			say "For the cc-* shell functions, add this line to your shell startup file, after the PATH line:"
+			say "For the ay shell functions (ay shell-init), add this line to your shell startup file, after the PATH line:"
 			say "  $init_line"
 		fi
 		return 0
@@ -3142,8 +3224,8 @@ apply_path() {
 		question="Add $BIN_DIR to PATH in $rc?"
 		what="$BIN_DIR to PATH in $rc (open a new terminal to use it)"
 	else
-		question="Add the ay shell functions (cc-claude-<name>) to $rc?"
-		what="the ay shell-init line to $rc (open a new terminal to use the cc-* functions)"
+		question="Add the ay shell functions (ay shell-init) to $rc?"
+		what="the ay shell-init line to $rc (open a new terminal to use the functions)"
 	fi
 	if [ -L "$rc" ]; then
 		say "${lead}$rc is a symlink, so ay-shipyard leaves it alone; add $noun where it points:"
@@ -3490,6 +3572,7 @@ cmd_uninstall() {
 	done <"$INVENTORY"
 
 	remove_aybar_key
+	remove_ay_links
 
 	# files, newest first
 	n=$(awk 'END { print NR }' "$INVENTORY")
@@ -3527,7 +3610,12 @@ EOF2
 			[ "$DRY_RUN" = 1 ] || inv_del "$path"
 			continue
 		fi
-		cur=$(any_sha "$path")
+		if [ "$kind" = link ]; then
+			cur=-
+			if [ -L "$path" ]; then cur="link:$(readlink "$path")"; fi
+		else
+			cur=$(any_sha "$path")
+		fi
 		# a key rotated by hand is still the file we made
 		[ "$class" != secret ] && [ "$class" != telemetry ] || cur=$sha
 		if [ "$cur" != "$sha" ] && [ "$FORCE" != 1 ] && [ "$class" != config ]; then
@@ -3740,7 +3828,18 @@ cmd_doctor() {
 	esac
 	while IFS=$'\t' read -r kind path sha origin backup comp class extra; do
 		[ -z "$path" ] && continue
-		case "$kind" in dir | rcblock) continue ;; esac
+		case "$kind" in
+		dir | rcblock) continue ;;
+		link)
+			# ay logout and ay links remove these too, so a missing one is fine
+			if [ -L "$path" ] && [ "link:$(readlink "$path")" = "$sha" ]; then
+				doc_ok "command ${path##*/}"
+			elif [ -e "$path" ] || [ -L "$path" ]; then
+				doc_warn "changed since install: $path"
+			fi
+			continue
+			;;
+		esac
 		if [ ! -e "$path" ]; then
 			if [ "$class" = telemetry ]; then
 				doc_warn "install ID file is gone: $path; the next install creates a new one"

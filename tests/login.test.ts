@@ -115,7 +115,7 @@ describe("sign in at the end of the install", () => {
   test("the rc file question comes first, the sign-in question last", () => {
     const sb = box();
     fakeAy(sb);
-    const r = onTty(sb, args(sb, "--shell-functions"), ["Add the ay shell functions (cc-claude-<name>) to", ASK], ["y", "n"]);
+    const r = onTty(sb, args(sb, "--shell-functions"), ["Add the ay shell functions (ay shell-init) to", ASK], ["y", "n"]);
     expect(r.code).toBe(0);
     expect(sb.read(".zshrc")).toContain('eval "$(ay shell-init zsh)"');
     expect(sb.callsOf("ay")).toEqual([]);
@@ -394,7 +394,7 @@ describe("shell-init line in the rc file, only with --shell-functions", () => {
   test("on a terminal the question is asked and a no prints the line", () => {
     const sb = box();
     fakeAy(sb);
-    const r = onTty(sb, args(sb, "--shell-functions", "--no-login"), ["Add the ay shell functions (cc-claude-<name>) to"], ["n"]);
+    const r = onTty(sb, args(sb, "--shell-functions", "--no-login"), ["Add the ay shell functions (ay shell-init) to"], ["n"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("or rerun with --modify-rc");
     expect(r.out).toContain(LINE);

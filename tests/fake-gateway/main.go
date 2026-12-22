@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -198,6 +199,9 @@ func readConfig(path string) (string, string, error) {
 // any other release binary: prints its version and exits, or with --config
 // (a LaunchAgent) waits to be stopped
 func tool() {
+	if filepath.Base(os.Args[0]) == "ay" && len(os.Args) > 1 && os.Args[1] == "links" {
+		links()
+	}
 	fmt.Printf("fake tool %s\n", Version)
 	for _, a := range os.Args[1:] {
 		if a == "--config" {
@@ -205,6 +209,35 @@ func tool() {
 			signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 			<-sig
 		}
+	}
+	os.Exit(0)
+}
+
+// ay links as the real one does it in its own dir: makes ay-<name> -> ay for
+// each name in $FAKE_AY_LINKS, leaves any other file alone, and with --remove
+// deletes the ay-* links to ay
+func links() {
+	self, _ := os.Executable()
+	dir := filepath.Dir(self)
+	if len(os.Args) > 2 && os.Args[2] == "--remove" {
+		ents, _ := os.ReadDir(dir)
+		for _, e := range ents {
+			p := filepath.Join(dir, e.Name())
+			if t, err := os.Readlink(p); err == nil && strings.HasPrefix(e.Name(), "ay-") && t == "ay" {
+				os.Remove(p)
+				fmt.Printf("removed %s\n", e.Name())
+			}
+		}
+		os.Exit(0)
+	}
+	for _, n := range strings.Fields(os.Getenv("FAKE_AY_LINKS")) {
+		p := filepath.Join(dir, "ay-"+n)
+		if _, err := os.Lstat(p); err == nil {
+			fmt.Fprintf(os.Stderr, "ay: skipped ay-%s: %s is not an ay link\n", n, p)
+			continue
+		}
+		os.Symlink("ay", p)
+		fmt.Printf("created ay-%s -> ay\n", n)
 	}
 	os.Exit(0)
 }
