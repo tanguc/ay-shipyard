@@ -104,7 +104,7 @@ describe("release mode, whole stack", () => {
     expect(r.out).toContain('"Open Anyway"');
     expect(r.out).toContain("Keychain");
     expect(r.out).toContain("--logbook-receiver");
-    expect(sb.callsOf("xattr").some((l) => l.includes("-d"))).toBe(false);
+    expect(sb.callsOf("xattr").some((l) => /[\t ]-\w*d/.test(l))).toBe(false);
     expect(sb.callsOf("sudo")).toEqual([]);
     expect(sb.callsOf("gh")).toEqual([]);
     const curl = sb.callsOf("curl").join("\n");
@@ -446,7 +446,7 @@ describe("AyBar from a release", () => {
     expect(r.code).toBe(0);
     const x = Bun.spawnSync(["/usr/bin/xattr", "-p", "com.apple.quarantine", join(sb.apps, "AyBar.app/Contents/MacOS/AyBar")]);
     expect(x.exitCode).toBe(0);
-    expect(sb.callsOf("xattr").some((l) => l.includes("-d"))).toBe(false);
+    expect(sb.callsOf("xattr").some((l) => /[\t ]-\w*d/.test(l))).toBe(false);
     expect(r.out).toContain("AyBar.app");
     expect(r.out).toContain("quarantine flag, which ay-shipyard leaves in place");
     expect(r.out).toContain("Open Anyway");

@@ -207,7 +207,7 @@ describe("downloads and binaries", () => {
       expect(r.code).toBe(0);
       const x = Bun.spawnSync(["/usr/bin/xattr", "-p", "com.apple.quarantine", sb.h(".local/bin/ay-gateway")]);
       expect(x.exitCode).toBe(0);
-      expect(sb.callsOf("xattr").some((l) => l.includes("-d"))).toBe(false);
+      expect(sb.callsOf("xattr").some((l) => /[\t ]-\w*d/.test(l))).toBe(false);
       expect(r.out).toContain("quarantine flag, which ay-shipyard leaves in place");
       expect(r.out).toContain("Privacy & Security");
     } finally {
@@ -220,7 +220,7 @@ describe("downloads and binaries", () => {
     const r = sb.run(gwArgs(sb, "--no-service"));
     expect(r.code).toBe(0);
     expect(r.out).not.toContain("quarantine");
-    expect(sb.callsOf("xattr").some((l) => l.includes("-d"))).toBe(false);
+    expect(sb.callsOf("xattr").some((l) => /[\t ]-\w*d/.test(l))).toBe(false);
   });
 
   test("x86_64 Mac gets the amd64 archive", () => {
