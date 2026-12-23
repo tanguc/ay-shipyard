@@ -57,7 +57,8 @@ jobs:
             echo "## Install"
             echo
             echo '```sh'
-            echo "gh release download $TAG -R $GITHUB_REPOSITORY -p install.sh -p checksums.txt"
+            echo "curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh"
+            echo "curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/checksums.txt"
             echo "shasum -a 256 -c --ignore-missing checksums.txt && bash install.sh"
             echo '```'
           } >"$notes"

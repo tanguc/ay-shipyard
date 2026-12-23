@@ -1,8 +1,0 @@
-#!/bin/bash
-# never looks at real processes, so a running AyBar on the test machine is invisible
-. "$(dirname "$0")/_lib.sh"
-stub_log "$*"
-if [ -n "${STUB_PGREP_MATCH:-}" ]; then
-	case " $* " in *" $STUB_PGREP_MATCH "*) echo 4242; exit 0 ;; esac
-fi
-exit 1

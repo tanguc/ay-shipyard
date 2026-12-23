@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -311,7 +312,7 @@ export class Releases {
     const shas: Shas = {};
     if (comp === "aybar") {
       const stage = mkdtempSync(join(this.dir, "stage-"));
-      const app = join(stage, "AyBar.app");
+      const app = join(stage, "ay-bar.app");
       mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
       copyFileSync(fakeGateway(version, "tool", "arm64"), join(app, "Contents/MacOS/AyBar"));
       chmodSync(join(app, "Contents/MacOS/AyBar"), 0o755);
@@ -364,21 +365,6 @@ export class Releases {
     return shas;
   }
 
-  // the same release as the GitHub API serves it for a private repo:
-  // <dir>/api/<repo>/releases/tags/v<version> and .../releases/assets/<id>
-  api(comp: string, version: string): string {
-    const vdir = this.vdir(comp, version);
-    const base = join(this.dir, "api", REPO[comp]);
-    mkdirSync(join(base, "releases/tags"), { recursive: true });
-    mkdirSync(join(base, "releases/assets"), { recursive: true });
-    const assets = readdirSync(vdir)
-      .sort()
-      .map((name, i) => ({ id: 1000 + i, name, label: null }));
-    for (const a of assets) copyFileSync(join(vdir, a.name), join(base, "releases/assets", String(a.id)));
-    writeFileSync(join(base, "releases/tags", `v${version}`), JSON.stringify({ tag_name: `v${version}`, draft: false, assets }));
-    return `file://${base}`;
-  }
-
   // one gateway release with both macOS archives and a checksums.txt
   make(version: string, opts: { mode?: string; badChecksum?: boolean; quarantine?: boolean } = {}): Record<string, string> {
     const vdir = this.vdir("gateway", version);
@@ -421,11 +407,11 @@ function setKey(text: string, key: string, value: string): string {
   return text.replace(re, `${key}=${value}`);
 }
 
-export type StackSpec = Record<string, { version: string; shas: Shas; gateway?: string; base?: string; api?: string }>;
+export type StackSpec = Record<string, { version: string; shas: Shas; gateway?: string; base?: string }>;
 
 // a manifest built from the real one with only the given components released;
 // the rest are release=none whatever the real manifest says today. base sets
-// <comp>.release_base, api sets <comp>.api
+// <comp>.release_base
 export function writeStackManifest(path: string, spec: StackSpec, extra = ""): string {
   let text = readFileSync(join(ROOT, "manifest.txt"), "utf8");
   for (const comp of ["bulkhead", "logbook", "ay", "aybar"]) {
@@ -440,10 +426,23 @@ export function writeStackManifest(path: string, spec: StackSpec, extra = ""): s
     for (const arch of comp === "aybar" ? ["universal"] : ["aarch64", "amd64"]) text = setKey(text, `${comp}.sha256.${arch}`, c.shas[arch] ?? "");
     if (c.gateway !== undefined) text = setKey(text, `${comp}.gateway`, c.gateway);
     if (c.base) text = setKey(text, `${comp}.release_base`, c.base);
-    if (c.api) text = `${setKey(text, `${comp}.api`, c.api)}${comp}.private=1\n`;
   }
   writeFileSync(path, text + extra);
   return path;
+}
+
+// what an install up to 0.7 left behind: the same app, recorded as AyBar.app
+export function asOldAyBar(sb: Sandbox, dir = sb.apps): string {
+  const old = join(dir, "AyBar.app");
+  renameSync(join(dir, "ay-bar.app"), old);
+  const inv = sb.h(".local/share/ay-shipyard/manifest.tsv");
+  writeFileSync(inv, readFileSync(inv, "utf8").replace(join(dir, "ay-bar.app"), old));
+  return old;
+}
+
+// makes the ps stub show pid running from exe
+export function running(sb: Sandbox, ...procs: [number, string][]) {
+  writeFileSync(join(sb.state, "ps.out"), procs.map(([pid, exe]) => `  ${pid} ${exe}\n`).join(""));
 }
 
 // a manifest whose only release is the gateway

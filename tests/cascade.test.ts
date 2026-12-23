@@ -1,10 +1,10 @@
 // the manifest cascade: pure TypeScript, no installer run, so CI runs it on Linux too
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { cascade, commitMessage, embed, embedded, FixtureSource, get, set } from "../.github/scripts/manifest";
+import { assetName, cascade, commitMessage, embed, embedded, FixtureSource, get, set } from "../.github/scripts/manifest";
 
 const ROOT = resolve(import.meta.dir, "..");
 const SCRIPT = join(ROOT, ".github/scripts/manifest.ts");
@@ -80,7 +80,7 @@ describe("manifest cascade", () => {
     expect(get(r.text, "ay.version")).toBe("0.1.0");
     expect(get(r.text, "aybar.sha256.universal")).toBe(shaOf("ay-bar", "0.1.0", "universal"));
     expect(commitMessage(r.changes)).toBe(
-      "fix(manifest): gateway 0.3.0, bulkhead 0.2.0 (new), logbook 0.1.1 (new), aybar 0.1.0 (new), ay 0.1.0 (new)",
+      "fix(manifest): gateway 0.3.0, bulkhead 0.2.0 (new), logbook 0.1.1 (new), ay-bar 0.1.0 (new), ay 0.1.0 (new)",
     );
   });
 
@@ -108,12 +108,18 @@ describe("manifest cascade", () => {
     expect(r.changes).toEqual(["gateway 0.3.0"]);
   });
 
-  test("a private repo without a token is skipped with a warning", async () => {
+  test("a release that renames the ay-bar zip is taken under its new name", async () => {
     const f = tmp();
-    release(f, "ay", "v0.1.0");
-    const r = await cascade(base(), new FixtureSource(f, false));
-    expect(get(r.text, "ay.release")).toBe("none");
-    expect(r.warnings.join("\n")).toContain("ay: skipped, tanguc/ay is private");
+    release(f, "ay-bar", "v0.5.0");
+    const d = join(f, "ay-bar/v0.5.0");
+    const zip = "ay-bar_0.5.0_darwin_universal.zip";
+    renameSync(join(d, "AyBar_0.5.0_darwin_universal.zip"), join(d, zip));
+    writeFileSync(join(d, "checksums.txt"), readFileSync(join(d, "checksums.txt"), "utf8").replace("AyBar_", "ay-bar_"));
+    const r = await cascade(base(), new FixtureSource(f));
+    expect(r.warnings).toEqual([]);
+    expect(get(r.text, "aybar.version")).toBe("0.5.0");
+    expect(assetName(r.text, "aybar", "0.5.0", "universal")).toBe(zip);
+    expect((await cascade(r.text, new FixtureSource(f))).changes).toEqual([]);
   });
 
   test("a release missing an asset or its checksum is kept as is", async () => {
@@ -165,24 +171,21 @@ describe("manifest cascade", () => {
     copyFileSync(join(ROOT, "install.sh"), join(root, "install.sh"));
     writeFileSync(join(root, "install.sh"), embed(readFileSync(join(root, "install.sh"), "utf8"), base()));
     release(f, "ay-gateway", "v0.2.1");
-    release(f, "ay", "v0.1.0");
     const out = join(root, "gh-output");
     const env = { PATH: process.env.PATH ?? "", GITHUB_OUTPUT: out };
-    const run = (extra: Record<string, string> = {}) =>
-      Bun.spawnSync([process.execPath, SCRIPT, "cascade", "--write", "--fixtures", f, "--root", root], { env: { ...env, ...extra } });
+    const run = () => Bun.spawnSync([process.execPath, SCRIPT, "cascade", "--write", "--fixtures", f, "--root", root], { env });
     const r = run();
     expect(r.exitCode).toBe(0);
-    expect(r.stdout.toString()).toContain("warning: ay: skipped");
     const mf = readFileSync(join(root, "manifest.txt"), "utf8");
     expect(get(mf, "gateway.version")).toBe("0.2.1");
     expect(embedded(readFileSync(join(root, "install.sh"), "utf8"))).toBe(mf);
     expect(readFileSync(out, "utf8")).toBe("changed=true\nmessage=fix(manifest): gateway 0.2.1\n");
-    // with the token the private ay is read too
-    const r2 = run({ AYSTACK_READ_TOKEN: "x" });
+    release(f, "ay", "v0.1.0");
+    const r2 = run();
     expect(r2.exitCode).toBe(0);
     expect(get(readFileSync(join(root, "manifest.txt"), "utf8"), "ay.version")).toBe("0.1.0");
     expect(readFileSync(out, "utf8")).toContain("message=fix(manifest): ay 0.1.0 (new)\n");
-    const r3 = run({ AYSTACK_READ_TOKEN: "x" });
+    const r3 = run();
     expect(r3.stdout.toString()).toContain("manifest is up to date");
     expect(readFileSync(out, "utf8").trimEnd().split("\n").slice(-2)).toEqual(["changed=false", "message="]);
   });

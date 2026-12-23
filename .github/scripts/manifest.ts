@@ -4,8 +4,7 @@
 //   bun .github/scripts/manifest.ts cascade [--write]    read each component's latest release
 //       [--fixtures DIR] [--root DIR]                     and rewrite both manifest copies
 //
-// cascade reads GH_TOKEN for public repos (rate limits only) and AYSTACK_READ_TOKEN for
-// private ones; a private component without that token is skipped with a warning.
+// every component repo is public; GH_TOKEN only raises the API rate limit.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -103,48 +102,40 @@ export function parseCompat(body: string): string {
 export type Release = { tag: string; assets: string[] };
 
 export interface Source {
-  // null: the repo has no release yet. throws NoAccess for a private repo without a token
-  latest(slug: string, priv: boolean): Promise<Release | null>;
-  file(slug: string, tag: string, name: string, priv: boolean): Promise<string>;
+  // null: the repo has no release yet, or cannot be seen
+  latest(slug: string): Promise<Release | null>;
+  file(slug: string, tag: string, name: string): Promise<string>;
 }
-
-export class NoAccess extends Error {}
 
 export class GitHubSource implements Source {
   constructor(
     private token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN ?? "",
-    private privToken = process.env.AYSTACK_READ_TOKEN ?? "",
     private api = "https://api.github.com",
   ) {}
 
-  private headers(priv: boolean, accept = "application/vnd.github+json"): Record<string, string> {
-    const t = priv ? this.privToken : this.token;
-    if (priv && !t) throw new NoAccess("AYSTACK_READ_TOKEN is not set");
+  private headers(accept = "application/vnd.github+json"): Record<string, string> {
     const h: Record<string, string> = { Accept: accept, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "ay-shipyard-cascade" };
-    if (t) h.Authorization = `Bearer ${t}`;
+    if (this.token) h.Authorization = `Bearer ${this.token}`;
     return h;
   }
 
   private ids = new Map<string, number>();
 
-  async latest(slug: string, priv: boolean): Promise<Release | null> {
-    const r = await fetch(`${this.api}/repos/${slug}/releases/latest`, { headers: this.headers(priv) });
-    if (r.status === 404) {
-      if (priv) throw new NoAccess(`no release visible in ${slug}; the token may not reach it`);
-      return null;
-    }
+  async latest(slug: string): Promise<Release | null> {
+    const r = await fetch(`${this.api}/repos/${slug}/releases/latest`, { headers: this.headers() });
+    if (r.status === 404) return null;
     if (!r.ok) throw new Error(`${slug}: latest release: HTTP ${r.status}`);
     const j = (await r.json()) as { tag_name: string; assets: { id: number; name: string }[] };
     for (const a of j.assets) this.ids.set(`${slug}/${j.tag_name}/${a.name}`, a.id);
     return { tag: j.tag_name, assets: j.assets.map((a) => a.name) };
   }
 
-  async file(slug: string, tag: string, name: string, priv: boolean): Promise<string> {
+  async file(slug: string, tag: string, name: string): Promise<string> {
     const id = this.ids.get(`${slug}/${tag}/${name}`);
     if (id === undefined) throw new Error(`${slug} ${tag} has no asset ${name}`);
     // the API answers with a redirect to signed storage; follow it without the token
     let r = await fetch(`${this.api}/repos/${slug}/releases/assets/${id}`, {
-      headers: this.headers(priv, "application/octet-stream"),
+      headers: this.headers("application/octet-stream"),
       redirect: "manual",
     });
     const loc = r.headers.get("location");
@@ -156,10 +147,9 @@ export class GitHubSource implements Source {
 
 // DIR/<repo>/latest holds the tag, DIR/<repo>/<tag>/ the assets
 export class FixtureSource implements Source {
-  constructor(private dir: string, private privAccess = true) {}
+  constructor(private dir: string) {}
 
-  async latest(slug: string, priv: boolean): Promise<Release | null> {
-    if (priv && !this.privAccess) throw new NoAccess("no token for private repos");
+  async latest(slug: string): Promise<Release | null> {
     const repo = slug.split("/")[1];
     const p = join(this.dir, repo, "latest");
     if (!existsSync(p)) return null;
@@ -174,25 +164,29 @@ export class FixtureSource implements Source {
   }
 }
 
-type Found = { comp: string; version: string; shas: Record<string, string>; gateway?: string };
+type Found = { comp: string; version: string; shas: Record<string, string>; gateway?: string; asset?: string };
 
 export type CascadeResult = { text: string; changes: string[]; warnings: string[] };
 
 // what one component's latest release would set, or a reason it can't be used
 async function inspect(text: string, comp: string, src: Source): Promise<Found | string | null> {
   const s = slug(text, comp);
-  const priv = get(text, `${comp}.private`) === "1";
-  let rel: Release | null;
-  try {
-    rel = await src.latest(s, priv);
-  } catch (e) {
-    if (e instanceof NoAccess) return `${comp}: skipped, ${s} is private and ${e.message}`;
-    throw e;
-  }
+  const rel = await src.latest(s);
   if (!rel) return null;
   const version = rel.tag.replace(/^v/, "");
   if (!rel.assets.includes("checksums.txt")) return `${comp}: ${s} ${rel.tag} has no checksums.txt, kept as is`;
-  const sums = parseChecksums(await src.file(s, rel.tag, "checksums.txt", priv));
+  const sums = parseChecksums(await src.file(s, rel.tag, "checksums.txt"));
+  // a release that renames its files: take the new name when the old one is gone
+  let asset: string | undefined;
+  const next = get(text, `${comp}.asset_next`);
+  if (next && next !== get(text, `${comp}.asset`)) {
+    const renamed = set(text, `${comp}.asset`, next);
+    const has = (t: string) => archKeys(t, comp).every((a) => rel.assets.includes(assetName(t, comp, version, a)));
+    if (!has(text) && has(renamed)) {
+      asset = next;
+      text = renamed;
+    }
+  }
   const shas: Record<string, string> = {};
   for (const arch of archKeys(text, comp)) {
     const name = assetName(text, comp, version, arch);
@@ -200,10 +194,10 @@ async function inspect(text: string, comp: string, src: Source): Promise<Found |
     if (!sha || !rel.assets.includes(name)) return `${comp}: ${s} ${rel.tag} lacks ${name} (or its checksum), kept as is`;
     shas[arch] = sha;
   }
-  const found: Found = { comp, version, shas };
+  const found: Found = { comp, version, shas, asset };
   if (PLUGINS.includes(comp)) {
     if (!rel.assets.includes("compat.txt")) return `${comp}: ${s} ${rel.tag} has no compat.txt, kept as is`;
-    found.gateway = parseCompat(await src.file(s, rel.tag, "compat.txt", priv));
+    found.gateway = parseCompat(await src.file(s, rel.tag, "compat.txt"));
     if (!found.gateway) return `${comp}: ${s} ${rel.tag} compat.txt names no gateway version, kept as is`;
   }
   return found;
@@ -214,6 +208,7 @@ function apply(text: string, f: Found): string {
   text = set(text, `${f.comp}.version`, f.version);
   for (const [arch, sha] of Object.entries(f.shas)) text = set(text, `${f.comp}.sha256.${arch}`, sha);
   if (f.gateway !== undefined) text = set(text, `${f.comp}.gateway`, f.gateway);
+  if (f.asset !== undefined) text = set(text, `${f.comp}.asset`, f.asset);
   return text;
 }
 
@@ -265,7 +260,8 @@ export async function cascade(text: string, src: Source): Promise<CascadeResult>
 }
 
 export function commitMessage(changes: string[]): string {
-  return `fix(manifest): ${changes.join(", ")}`;
+  // the component is ay-bar to everyone but the manifest keys
+  return `fix(manifest): ${changes.map((c) => c.replace(/^aybar /, "ay-bar ")).join(", ")}`;
 }
 
 async function main(argv: string[]) {
@@ -283,8 +279,7 @@ async function main(argv: string[]) {
     process.exit(2);
   }
   const fx = argv.indexOf("--fixtures");
-  // fixtures stand in for the API, private repos included only with the token set
-  const src: Source = fx >= 0 ? new FixtureSource(argv[fx + 1], !!process.env.AYSTACK_READ_TOKEN) : new GitHubSource();
+  const src: Source = fx >= 0 ? new FixtureSource(argv[fx + 1]) : new GitHubSource();
   const before = readFileSync(mfPath, "utf8");
   const r = await cascade(before, src);
   for (const w of r.warnings) console.log(process.env.GITHUB_ACTIONS ? `::warning::${w}` : `warning: ${w}`);

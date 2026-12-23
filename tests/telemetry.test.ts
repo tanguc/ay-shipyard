@@ -333,7 +333,7 @@ describe("telemetry machine profile and setup choices", () => {
     });
   });
 
-  test("setup choices: components, AyBar, sudo, source and flag names without their values", async () => {
+  test("setup choices: components, ay-bar, sudo, source and flag names without their values", async () => {
     const sb = box();
     const prefix = join(sb.root, "planted-prefix");
     const r = sb.run(install(sb, manifest(sb), "--prefix", prefix, "--components", "gateway,bulkhead", "--modify-rc", "--use-sudo"));

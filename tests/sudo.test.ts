@@ -31,11 +31,11 @@ function aybar(sb: Sandbox, ...more: string[]): string[] {
 }
 
 describe("sudo", () => {
-  test("AyBar goes to /Applications when it is writable, without sudo", () => {
+  test("ay-bar goes to /Applications when it is writable, without sudo", () => {
     const sb = box();
     const r = sb.run(aybar(sb));
     expect(r.code).toBe(0);
-    expect(existsSync(join(sb.apps, "AyBar.app/Contents/Info.plist"))).toBe(true);
+    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/Info.plist"))).toBe(true);
     expect(sb.callsOf("sudo")).toEqual([]);
   });
 
@@ -45,8 +45,8 @@ describe("sudo", () => {
     const r = sb.run(aybar(sb));
     expect(r.code).toBe(0);
     expect(r.out).toContain("not writable");
-    expect(sb.exists("Applications/AyBar.app/Contents/Info.plist")).toBe(true);
-    expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);
+    expect(sb.exists("Applications/ay-bar.app/Contents/Info.plist")).toBe(true);
+    expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(false);
     expect(sb.callsOf("sudo")).toEqual([]);
   });
 
@@ -55,13 +55,13 @@ describe("sudo", () => {
     chmodSync(sb.apps, 0o555);
     const r = sb.run(aybar(sb, "--use-sudo"), { STUB_SUDO_RUN: "1", STUB_SUDO_WRITABLE: sb.apps });
     expect(r.code).toBe(0);
-    expect(r.out).toContain(`sudo: installing ${sb.apps}/AyBar.app`);
+    expect(r.out).toContain(`sudo: installing ${sb.apps}/ay-bar.app`);
     const calls = sb.callsOf("sudo");
     expect(calls.length).toBe(2);
     expect(calls[0]).toBe("sudo\t-v");
-    expect(calls[1]).toContain(`${sb.apps}/AyBar.app`);
+    expect(calls[1]).toContain(`${sb.apps}/ay-bar.app`);
     for (const c of calls) expect(c).not.toContain(sb.home);
-    expect(existsSync(join(sb.apps, "AyBar.app/Contents/Info.plist"))).toBe(true);
+    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/Info.plist"))).toBe(true);
   });
 
   test("uninstall of a sudo-installed app needs --use-sudo, and then uses sudo for that one removal", () => {
@@ -74,13 +74,13 @@ describe("sudo", () => {
     expect(u.code).toBe(1);
     expect(u.out + u.err).toContain("--use-sudo");
     expect(sb.callsOf("sudo")).toEqual([]);
-    expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(true);
+    expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(true);
     const u2 = sb.run(["uninstall", "--yes", "--use-sudo"], env);
     expect(u2.code).toBe(0);
     const calls = sb.callsOf("sudo");
     expect(calls[0]).toBe("sudo\t-v");
-    expect(calls[1]).toContain(`/bin/rm -rf ${sb.apps}/AyBar.app`);
-    expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);
+    expect(calls[1]).toContain(`/bin/rm -rf ${sb.apps}/ay-bar.app`);
+    expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(false);
   });
 
   test("a --prefix outside HOME that is not writable is refused without --use-sudo", () => {

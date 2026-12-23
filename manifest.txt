@@ -44,13 +44,16 @@ logbook.sha256.amd64=2fb73764a30ade62d8f7adc4618d37353c09abe8f54faf8e0eee97b2164
 logbook.gateway=0.5.1
 logbook.min_macos=12.0
 
-# AyBar menu bar app, one universal zip
+# ay-bar menu bar app, one universal zip. aybar is its old name, kept in these keys.
+# asset_next: the name of the zip from the release that renames the app; the
+# cascade makes it the asset when it moves to that release
 aybar.release=github
 aybar.version=0.4.1
 aybar.repo=https://github.com/tanguc/ay-bar
 aybar.src_name=ay-bar
 aybar.release_base=https://github.com/tanguc/ay-bar/releases/download
 aybar.asset=AyBar_{version}_darwin_{arch}.zip
+aybar.asset_next=ay-bar_{version}_darwin_{arch}.zip
 aybar.arch=universal
 aybar.sha256.universal=a457b95cdc6bd70e8523d522052254d48fc542e7105740f85dc7f74c75e5ff68
 aybar.bundle_id=com.tanguc.aybar
@@ -61,7 +64,6 @@ ay.release=github
 ay.version=0.10.0
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
-ay.api=https://api.github.com/repos/tanguc/ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
 ay.sha256.aarch64=18f3d2785fe94187a8c892bcc75d50cbd91ef76df256befecd836bf5f475dd88

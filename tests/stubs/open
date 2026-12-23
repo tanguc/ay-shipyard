@@ -1,0 +1,4 @@
+#!/bin/bash
+# never opens anything
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"

@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
-import { existsSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { diffSnapshots, fileMode, makeSources, Releases, Sandbox, writeManifest } from "./helpers";
+import { diffSnapshots, fileMode, makeSources, Releases, running, Sandbox, writeManifest } from "./helpers";
 
 // installs spawn a gateway and wait for its health check
 setDefaultTimeout(120_000);
@@ -48,7 +48,7 @@ describe("build mode", () => {
     expect(sb.exists(".local/share/ay-gateway/plugins/darwin/arm64/account-scope.dylib")).toBe(true);
     expect(sb.exists(".local/share/ay-gateway/plugins/darwin/arm64/archive.dylib")).toBe(true);
     expect(sb.exists(".local/share/ay-gateway/plugins/darwin/arm64/account-scope.h")).toBe(false);
-    expect(existsSync(join(sb.apps, "AyBar.app/Contents/Info.plist"))).toBe(true);
+    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/Info.plist"))).toBe(true);
     expect(await sb.models(sb.clientKey())).toBe(200);
   });
 
@@ -192,14 +192,14 @@ describe("plugin and toolchain checks", () => {
   });
 });
 
-describe("AyBar", () => {
+describe("ay-bar", () => {
   test("is skipped with a message when Tuist is missing", () => {
     const sb = box();
     const src = makeSources(join(sb.root, "src"));
     const r = sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src], { PATH: sb.pathWithout("tuist") });
     expect(r.code).toBe(0);
-    expect(r.out).toContain("skipping AyBar");
-    expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);
+    expect(r.out).toContain("skipping ay-bar");
+    expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(false);
   });
 
   test("a checkout still named aybar, from before the rename, is found", () => {
@@ -209,7 +209,7 @@ describe("AyBar", () => {
     const r = sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src]);
     expect(r.code).toBe(0);
     expect(sb.callsOf("tuist")[0]).toContain(`${src}/aybar\t`);
-    expect(existsSync(join(sb.apps, "AyBar.app/Contents/Info.plist"))).toBe(true);
+    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/Info.plist"))).toBe(true);
   });
 
   test("an app with the wrong bundle id is not installed", () => {
@@ -218,26 +218,30 @@ describe("AyBar", () => {
     const r = sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src], { STUB_AYBAR_BUNDLE_ID: "com.example.other" });
     expect(r.code).toBe(1);
     expect(r.err).toContain("bundle id");
-    expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);
+    expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(false);
   });
 
-  test("a running AyBar is not replaced", () => {
+  test("a running ay-bar is quit, replaced and opened again", async () => {
     const sb = box();
     const src = makeSources(join(sb.root, "src"));
-    expect(sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src]).code).toBe(0);
-    const r = sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src], { STUB_PGREP_MATCH: "AyBar", STUB_BUILD_TAG: "2" });
-    expect(r.code).toBe(3);
-    expect(r.err).toContain("AyBar is running");
-    expect(readFileSync(join(sb.apps, "AyBar.app/Contents/MacOS/AyBar"), "utf8")).toContain("aybar 1");
+    expect(sb.run(["install", "--yes", "--source", "build", "--components", "ay-bar", "--src-dir", src]).code).toBe(0);
+    const app = Bun.spawn(["/bin/sleep", "60"]);
+    running(sb, [app.pid, join(sb.apps, "ay-bar.app/Contents/MacOS/AyBar")]);
+    const r = sb.run(["install", "--yes", "--source", "build", "--components", "ay-bar", "--src-dir", src], { STUB_BUILD_TAG: "2" });
+    expect(r.code).toBe(0);
+    await app.exited;
+    expect(app.signalCode).toBe("SIGTERM");
+    expect(readFileSync(join(sb.apps, "ay-bar.app/Contents/MacOS/AyBar"), "utf8")).toContain("aybar 2");
+    expect(sb.callsOf("open")).toEqual([`open\t${join(sb.apps, "ay-bar.app")}`]);
   });
 
-  test("an existing AyBar.app not installed by ay-shipyard is refused", () => {
+  test("an existing ay-bar.app not installed by ay-shipyard is refused", () => {
     const sb = box();
     const src = makeSources(join(sb.root, "src"));
-    Bun.spawnSync(["/bin/mkdir", "-p", join(sb.apps, "AyBar.app/Contents")]);
+    Bun.spawnSync(["/bin/mkdir", "-p", join(sb.apps, "ay-bar.app/Contents")]);
     const r = sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src]);
     expect(r.code).toBe(3);
-    expect(r.err).toContain("AyBar.app exists and was not installed by ay-shipyard");
+    expect(r.err).toContain("ay-bar.app exists and was not installed by ay-shipyard");
   });
 
   test("an upgrade replaces the whole bundle", () => {
@@ -245,9 +249,9 @@ describe("AyBar", () => {
     const src = makeSources(join(sb.root, "src"));
     expect(sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src]).code).toBe(0);
     expect(sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src], { STUB_BUILD_TAG: "2" }).code).toBe(0);
-    expect(readFileSync(join(sb.apps, "AyBar.app/Contents/MacOS/AyBar"), "utf8")).toContain("aybar 2");
+    expect(readFileSync(join(sb.apps, "ay-bar.app/Contents/MacOS/AyBar"), "utf8")).toContain("aybar 2");
     expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
-    expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);
+    expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(false);
   });
 });
 
@@ -261,6 +265,42 @@ describe("ay-logbook", () => {
     expect(sb.exists(".config/llm-archive/archive.yaml")).toBe(false);
     expect(sb.loadedJobs()).toEqual(["com.tanguc.ay-gateway"]);
     expect(sb.read(".config/ay-gateway/config.yaml")).toContain("archive:\n      enabled: false");
+  });
+
+  // ay-logbook's local-only example: it needs a host, so it names one nobody has
+  const LOCAL = "schema_version: 1\nsender:\n  host: user@192.0.2.10\n  command: /usr/local/bin/llm-archive-receive\n";
+
+  function local(sb: Sandbox, text = LOCAL) {
+    mkdirSync(sb.h(".config/llm-archive"), { recursive: true });
+    writeFileSync(sb.h(".config/llm-archive/archive.yaml"), text, { mode: 0o600 });
+  }
+
+  test("a settings file of yours needs --adopt once, and without a receiver no sender starts", () => {
+    const sb = box();
+    const src = makeSources(join(sb.root, "src"));
+    local(sb);
+    expect(sb.run(mixed(sb, src, "gateway,logbook")).code).toBe(3);
+    const r = sb.run(mixed(sb, src, "gateway,logbook", "--adopt"));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("names no receiver");
+    expect(sb.loadedJobs().sort()).toEqual(["com.tanguc.ay-gateway", "com.tanguc.ay-logbook-writer"]);
+    const again = sb.run(mixed(sb, src, "gateway,logbook"));
+    expect(again.code).toBe(0);
+    expect(sb.read(".config/llm-archive/archive.yaml")).toBe(LOCAL);
+    expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);
+    expect(sb.read(".config/llm-archive/archive.yaml")).toBe(LOCAL);
+  });
+
+  test("a settings file of yours with a receiver starts the sender; when the receiver goes, so does the sender", () => {
+    const sb = box();
+    const src = makeSources(join(sb.root, "src"));
+    local(sb, LOCAL.replace("192.0.2.10", "198.51.100.7"));
+    expect(sb.run(mixed(sb, src, "gateway,logbook", "--adopt")).code).toBe(0);
+    expect(sb.loadedJobs()).toContain("com.tanguc.ay-logbook-sender");
+    local(sb);
+    expect(sb.run(mixed(sb, src, "gateway,logbook")).code).toBe(0);
+    expect(sb.loadedJobs()).not.toContain("com.tanguc.ay-logbook-sender");
+    expect(sb.exists("Library/LaunchAgents/com.tanguc.ay-logbook-sender.plist")).toBe(false);
   });
 
   test("with a receiver it writes the settings, private data dirs and both LaunchAgents", () => {
@@ -294,7 +334,7 @@ describe("ay-logbook", () => {
       expect(p.startsWith(".config") || p.startsWith(".local/share/llm-archive") || p.startsWith(".local/share/ay-shipyard") || p === ".local/share" || p === ".local").toBe(true);
     }
     expect(left).toContain(".config/ay/config.yaml");
-    expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);
+    expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(false);
     expect(sb.loadedJobs()).toEqual([]);
     expect(sb.run(build(sb, src, ALL, "--logbook-receiver", "archive@192.0.2.10")).code).toBe(0);
     expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);

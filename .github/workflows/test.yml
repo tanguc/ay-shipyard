@@ -2,7 +2,7 @@ name: test
 
 # called by release-on-push and manifest-cascade. lint runs on Linux; the
 # installer suite needs macOS (/bin/bash 3.2, plutil, ditto, xattr, Mach-O
-# fixtures), which bills 10x in a private repo, so callers only ask for it
+# fixtures) and takes minutes, so callers only ask for it
 # before a release
 on:
   workflow_call:

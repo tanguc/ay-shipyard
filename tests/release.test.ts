@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BASH, diffSnapshots, fileMode, INSTALL, Releases, Sandbox, type Shas, type StackSpec, writeStackManifest } from "./helpers";
+import { asOldAyBar, BASH, diffSnapshots, fileMode, INSTALL, Releases, running, Sandbox, type Shas, type StackSpec, writeStackManifest } from "./helpers";
 
 // installs spawn a gateway and wait for its health check
 setDefaultTimeout(120_000);
@@ -93,8 +93,8 @@ describe("release mode, whole stack", () => {
     expect(fileMode(sb.h(`${ARCH}/account-scope.dylib`))).toBe("644");
     expect(sb.exists(`${ARCH}/archive.dylib`)).toBe(false);
     expect(sb.exists(".local/bin/archive-write")).toBe(false);
-    expect(existsSync(join(sb.apps, "AyBar.app/Contents/Info.plist"))).toBe(true);
-    expect(sb.run(["status"]).out).toMatch(/components: gateway,bulkhead,ay,aybar\s*$/m);
+    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/Info.plist"))).toBe(true);
+    expect(sb.run(["status"]).out).toMatch(/components: gateway,bulkhead,ay,ay-bar\s*$/m);
     expect(sb.loadedJobs()).toEqual(["com.tanguc.ay-gateway"]);
     expect(sb.exists("Library/LaunchAgents/com.tanguc.ay-gateway.plist")).toBe(true);
     const cfg = sb.read(".config/ay-gateway/config.yaml");
@@ -106,7 +106,6 @@ describe("release mode, whole stack", () => {
     expect(r.out.trimEnd().split("\n").pop()).toBe(`After sign-in, run: ${sb.h(".local/bin/ay")}`);
     expect(sb.callsOf("xattr").some((l) => /[\t ]-\w*d/.test(l))).toBe(false);
     expect(sb.callsOf("sudo")).toEqual([]);
-    expect(sb.callsOf("gh")).toEqual([]);
     const curl = sb.callsOf("curl").join("\n");
     for (const a of ["ay-bulkhead_0.1.0_darwin_aarch64.tar.gz", "ay_0.1.0_darwin_aarch64.tar.gz", "AyBar_0.1.0_darwin_universal.zip", "ay-bulkhead/v0.1.0/compat.txt"]) {
       expect(curl).toContain(a);
@@ -142,14 +141,14 @@ describe("release mode, whole stack", () => {
     expect(sb.run(inst(sb, manifest(sb))).code).toBe(0);
     expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);
     expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
-    expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);
+    expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(false);
     expect(sb.loadedJobs()).toEqual([]);
   });
 
   test("--logbook-receiver adds the logbook to the default set", () => {
     const sb = box();
     expect(sb.run(inst(sb, manifest(sb), "--logbook-receiver", "archive@192.0.2.10")).code).toBe(0);
-    expect(sb.run(["status"]).out).toMatch(/components: gateway,bulkhead,logbook,ay,aybar\s*$/m);
+    expect(sb.run(["status"]).out).toMatch(/components: gateway,bulkhead,logbook,ay,ay-bar\s*$/m);
     expect(sb.loadedJobs()).toContain("com.tanguc.ay-logbook-sender");
   });
 
@@ -163,7 +162,7 @@ describe("release mode, whole stack", () => {
     expect(sb.read(".local/share/ay-shipyard/state")).toContain("logbook.version=0.1.9");
   });
 
-  test("uninstall quits the AyBar it installed, and purge takes AyBar's own files", async () => {
+  test("uninstall quits the ay-bar it installed, and purge takes ay-bar's own files", async () => {
     const sb = box();
     const before = sb.snapshot();
     expect(sb.run(inst(sb, manifest(sb))).code).toBe(0);
@@ -172,12 +171,12 @@ describe("release mode, whole stack", () => {
     for (const f of ["settings.json", "status.json"]) writeFileSync(sb.h(`.aybar/${f}`), "{}\n");
     const mine = Bun.spawn(["/bin/sleep", "60"]);
     const theirs = Bun.spawn(["/bin/sleep", "60"]);
-    // what ps shows: the installed app, and an AyBar of another folder (paths may hold spaces)
-    const exe = "AyBar.app/Contents/MacOS/AyBar";
-    writeFileSync(join(sb.state, "ps.out"), `${mine.pid} ${join(sb.apps, exe)}\n  ${theirs.pid} /Volumes/some disk/${exe}\n`);
+    // what ps shows: the installed app, and an ay-bar of another folder (paths may hold spaces)
+    const exe = "ay-bar.app/Contents/MacOS/AyBar";
+    running(sb, [mine.pid, join(sb.apps, exe)], [theirs.pid, `/Volumes/some disk/${exe}`]);
     const u = sb.run(["uninstall", "--yes", "--purge"]);
     expect(u.code).toBe(0);
-    expect(u.out).toContain("quit AyBar");
+    expect(u.out).toContain(`quit ${join(sb.apps, "ay-bar.app")}`);
     await mine.exited;
     expect(mine.signalCode).toBe("SIGTERM");
     expect(theirs.exitCode).toBe(null);
@@ -185,7 +184,7 @@ describe("release mode, whole stack", () => {
     expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
   });
 
-  test("purge leaves AyBar's files when ~/.aybar was there before", () => {
+  test("purge leaves ay-bar's files when ~/.aybar was there before", () => {
     const sb = box();
     mkdirSync(sb.h(".aybar"), { mode: 0o700 });
     writeFileSync(sb.h(".aybar/settings.json"), "{}\n");
@@ -218,7 +217,7 @@ describe("release mode, whole stack", () => {
     const before = sb.snapshot();
     const r = sb.run(inst(sb, manifest(sb), "--dry-run"));
     expect(r.code).toBe(0);
-    for (const c of ["gateway 0.2.0", "bulkhead 0.1.0", "ay 0.1.0", "aybar 0.1.0"]) expect(r.out).toContain(`download ${c}`);
+    for (const c of ["gateway 0.2.0", "bulkhead 0.1.0", "ay 0.1.0", "ay-bar 0.1.0"]) expect(r.out).toContain(`download ${c}`);
     expect(r.out).not.toContain("logbook");
     expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
     expect(sb.callsOf("curl")).toEqual([]);
@@ -314,7 +313,7 @@ describe("release checks", () => {
     expect(r.err).toContain("logbook has no release assets and no source checkout");
     const d = sb.run(inst(sb, mf, "--no-service"));
     expect(d.code).toBe(0);
-    expect(sb.run(["status"]).out).toMatch(/components: gateway,bulkhead,ay,aybar\s*$/m);
+    expect(sb.run(["status"]).out).toMatch(/components: gateway,bulkhead,ay,ay-bar\s*$/m);
   });
 
   test("--src NAME=PATH builds that one component even though it has a release", () => {
@@ -331,92 +330,30 @@ describe("release checks", () => {
   });
 });
 
-describe("private ay", () => {
-  // no mirror: every component comes from its own release_base, ay through the API
-  function privateSpec(): StackSpec {
+describe("downloads", () => {
+  // no mirror: every component comes from its own release_base
+  function direct(): StackSpec {
     const spec = fullSpec();
     for (const [c, repo] of Object.entries({ gateway: "ay-gateway", bulkhead: "ay-bulkhead", logbook: "ay-logbook", ay: "ay", aybar: "ay-bar" })) {
       spec[c].base = `${rel.url()}/${repo}`;
     }
-    spec.ay.api = rel.api("ay", "0.1.0");
     return spec;
   }
 
-  function args(sb: Sandbox, mf: string, ...more: string[]): string[] {
-    return ["install", "--yes", "--no-service", "--port", String(sb.port), "--manifest", mf, ...more];
-  }
-
-  test("with GH_TOKEN it comes through the API, and the token never reaches the command line", () => {
+  test("every component is a plain public download; a GitHub token in the environment is not used", () => {
     const sb = box();
     const token = "fixture-token-0123456789";
-    const r = sb.run(args(sb, manifest(sb, privateSpec()), "--components", "gateway,ay"), { GH_TOKEN: token });
+    const args = ["install", "--yes", "--no-service", "--port", String(sb.port), "--manifest", manifest(sb, direct())];
+    const r = sb.run(args, { GH_TOKEN: token, GITHUB_TOKEN: token });
     expect(r.code).toBe(0);
-    expect(sb.exists(".local/bin/ay")).toBe(true);
+    expect(sb.run(["status"]).out).toMatch(/components: gateway,bulkhead,ay,ay-bar\s*$/m);
+    expect(sb.callsOf("curl").some((l) => l.includes("/ay/v0.1.0/ay_0.1.0_darwin_aarch64.tar.gz"))).toBe(true);
     expect(sb.calls().join("\n")).not.toContain(token);
-    expect(sb.callsOf("curl").some((l) => l.includes("/releases/tags/v0.1.0"))).toBe(true);
-    expect(sb.callsOf("curl").some((l) => /\/releases\/assets\/\d+/.test(l))).toBe(true);
-    const cfgs = readdirSync(sb.state)
-      .filter((f) => f.startsWith("curl-config."))
-      .map((f) => readFileSync(join(sb.state, f), "utf8"));
-    const asset = cfgs.filter((c) => c.includes("Accept: application/octet-stream"));
-    expect(asset.length).toBeGreaterThanOrEqual(2);
-    for (const c of asset) expect(c).toContain(`Authorization: Bearer ${token}`);
-    expect(sb.callsOf("gh")).toEqual([]);
-    expect(sb.read("Library/Logs/ay-shipyard/install.log")).not.toContain(token);
-  });
-
-  test("GITHUB_TOKEN works as well", () => {
-    const sb = box();
-    const r = sb.run(args(sb, manifest(sb, privateSpec()), "--components", "gateway,ay"), { GITHUB_TOKEN: "t2" });
-    expect(r.code).toBe(0);
-    expect(sb.exists(".local/bin/ay")).toBe(true);
-  });
-
-  test("without a token a signed-in gh downloads it", () => {
-    const sb = box();
-    const r = sb.run(args(sb, manifest(sb, privateSpec()), "--components", "gateway,ay"), { STUB_GH_AUTH: "1", STUB_GH_RELEASES: rel.dir });
-    expect(r.code).toBe(0);
-    expect(sb.exists(".local/bin/ay")).toBe(true);
-    const gh = sb.callsOf("gh");
-    expect(gh[0]).toContain("auth status");
-    expect(gh.some((l) => l.includes("release download v0.1.0 -R tanguc/ay -p ay_0.1.0_darwin_aarch64.tar.gz"))).toBe(true);
-    expect(gh.some((l) => l.includes("-p checksums.txt"))).toBe(true);
-  });
-
-  test("without token or gh, ay named explicitly is refused with what to do", () => {
-    const sb = box();
-    const before = sb.snapshot();
-    const r = sb.run(args(sb, manifest(sb, privateSpec()), "--components", "gateway,ay"));
-    expect(r.code).toBe(3);
-    expect(r.err).toContain("ay is in the private repository tanguc/ay");
-    expect(r.err).toContain("GH_TOKEN");
-    expect(r.err).toContain("gh auth login");
-    expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
-  });
-
-  test("without token or gh, the default install skips ay and installs the rest", () => {
-    const sb = box();
-    const r = sb.run(args(sb, manifest(sb, privateSpec())));
-    expect(r.code).toBe(0);
-    expect(r.out).toContain("skipping ay, it is in the private repository");
-    expect(sb.exists(".local/bin/ay")).toBe(false);
-    expect(sb.exists(".local/bin/ay-gateway")).toBe(true);
-    expect(sb.run(["status"]).out).toMatch(/components: gateway,bulkhead,aybar\s*$/m);
-  });
-
-  test("a token that can't read the release fails before any change", () => {
-    const sb = box();
-    const spec = privateSpec();
-    spec.ay.api = `${rel.url()}/api/nowhere`;
-    const before = sb.snapshot();
-    const r = sb.run(args(sb, manifest(sb, spec), "--components", "gateway,ay"), { GH_TOKEN: "x" });
-    expect(r.code).toBe(1);
-    expect(r.err).toContain("check that the token can read that repository");
-    expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
+    expect(r.all + sb.read("Library/Logs/ay-shipyard/install.log")).not.toContain(token);
   });
 });
 
-describe("AyBar from a release", () => {
+describe("ay-bar from a release", () => {
   function bar(sb: Sandbox, ...more: string[]): string[] {
     return inst(sb, manifest(sb), "--components", "aybar", ...more);
   }
@@ -425,8 +362,8 @@ describe("AyBar from a release", () => {
     const sb = box();
     const r = sb.run(inst(sb, manifest(sb), "--components", "ay-bar"));
     expect(r.code).toBe(0);
-    expect(existsSync(join(sb.apps, "AyBar.app/Contents/Info.plist"))).toBe(true);
-    expect(sb.run(["status"]).out).toMatch(/components: aybar\s*$/m);
+    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/Info.plist"))).toBe(true);
+    expect(sb.run(["status"]).out).toMatch(/components: ay-bar\s*$/m);
   });
 
   test("with --yes and an /Applications it can't write it goes to ~/Applications without sudo", () => {
@@ -435,9 +372,9 @@ describe("AyBar from a release", () => {
     const r = sb.run(bar(sb));
     expect(r.code).toBe(0);
     expect(r.out).toContain("not writable");
-    expect(sb.exists("Applications/AyBar.app/Contents/Info.plist")).toBe(true);
+    expect(sb.exists("Applications/ay-bar.app/Contents/Info.plist")).toBe(true);
     expect(sb.callsOf("sudo")).toEqual([]);
-    expect(r.out).toContain(`open "${sb.h("Applications/AyBar.app")}"`);
+    expect(r.out).toContain(`open "${sb.h("Applications/ay-bar.app")}"`);
   });
 
   test("--use-sudo copies it into /Applications with one sudo -v", () => {
@@ -448,7 +385,7 @@ describe("AyBar from a release", () => {
     const calls = sb.callsOf("sudo");
     expect(calls[0]).toBe("sudo\t-v");
     expect(calls.length).toBe(2);
-    expect(existsSync(join(sb.apps, "AyBar.app/Contents/Info.plist"))).toBe(true);
+    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/Info.plist"))).toBe(true);
   });
 
   test("on a terminal, answering y lets sudo copy it into /Applications", async () => {
@@ -460,8 +397,8 @@ describe("AyBar from a release", () => {
     expect(r.answered).toBe(true);
     expect(r.code).toBe(0);
     expect(sb.callsOf("sudo").filter((c) => c === "sudo\t-v").length).toBe(1);
-    expect(existsSync(join(sb.apps, "AyBar.app/Contents/Info.plist"))).toBe(true);
-    expect(sb.exists("Applications/AyBar.app")).toBe(false);
+    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/Info.plist"))).toBe(true);
+    expect(sb.exists("Applications/ay-bar.app")).toBe(false);
   });
 
   test("on a terminal, answering n puts it in ~/Applications and never runs sudo", async () => {
@@ -473,7 +410,7 @@ describe("AyBar from a release", () => {
     expect(r.answered).toBe(true);
     expect(r.code).toBe(0);
     expect(sb.callsOf("sudo")).toEqual([]);
-    expect(sb.exists("Applications/AyBar.app/Contents/Info.plist")).toBe(true);
+    expect(sb.exists("Applications/ay-bar.app/Contents/Info.plist")).toBe(true);
   });
 
   test("uninstall on a terminal offers sudo for an app sudo installed", async () => {
@@ -485,8 +422,8 @@ describe("AyBar from a release", () => {
     const r = onTty(sb, ["uninstall"], "Remove it with sudo?", "y", env);
     expect(r.answered).toBe(true);
     expect(r.code).toBe(0);
-    expect(sb.callsOf("sudo").some((c) => c.includes(`/bin/rm -rf ${sb.apps}/AyBar.app`))).toBe(true);
-    expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);
+    expect(sb.callsOf("sudo").some((c) => c.includes(`/bin/rm -rf ${sb.apps}/ay-bar.app`))).toBe(true);
+    expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(false);
   });
 
   test("a zip whose app has another bundle id is not installed", () => {
@@ -495,7 +432,7 @@ describe("AyBar from a release", () => {
     const r = sb.run(inst(sb, manifest(sb, { ...fullSpec(), aybar: { version: "0.1.1", shas: other } }), "--components", "aybar"));
     expect(r.code).toBe(1);
     expect(r.err).toContain("bundle id");
-    expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);
+    expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(false);
   });
 
   test("a quarantine flag on the app is kept, never stripped", () => {
@@ -503,27 +440,170 @@ describe("AyBar from a release", () => {
     const q = rel.component("aybar", "0.1.2", { quarantine: true });
     const r = sb.run(inst(sb, manifest(sb, { ...fullSpec(), aybar: { version: "0.1.2", shas: q } }), "--components", "aybar"));
     expect(r.code).toBe(0);
-    const x = Bun.spawnSync(["/usr/bin/xattr", "-p", "com.apple.quarantine", join(sb.apps, "AyBar.app/Contents/MacOS/AyBar")]);
+    const x = Bun.spawnSync(["/usr/bin/xattr", "-p", "com.apple.quarantine", join(sb.apps, "ay-bar.app/Contents/MacOS/AyBar")]);
     expect(x.exitCode).toBe(0);
     expect(sb.callsOf("xattr").some((l) => /[\t ]-\w*d/.test(l))).toBe(false);
-    expect(r.out).toContain("AyBar.app");
+    expect(r.out).toContain("ay-bar.app");
     expect(r.out).toContain("quarantine flag, which ay-shipyard leaves in place");
     expect(r.out).toContain("Open Anyway");
     // doctor only warns for an app waiting for approval, and is quiet once approved
-    Bun.spawnSync(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;00000000;Safari;", join(sb.apps, "AyBar.app")]);
+    Bun.spawnSync(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;00000000;Safari;", join(sb.apps, "ay-bar.app")]);
     const d = sb.run(["doctor"]);
     expect(d.out).toContain("warn  quarantine flag set:");
-    Bun.spawnSync(["/usr/bin/xattr", "-w", "com.apple.quarantine", "00c1;00000000;Safari;", join(sb.apps, "AyBar.app")]);
+    Bun.spawnSync(["/usr/bin/xattr", "-w", "com.apple.quarantine", "00c1;00000000;Safari;", join(sb.apps, "ay-bar.app")]);
     expect(sb.run(["doctor"]).out).not.toContain("quarantine flag set");
   });
 
-  test("a running AyBar with nothing new to install is left alone", () => {
+  test("a running ay-bar with nothing new to install is left alone", () => {
     const sb = box();
     const mf = manifest(sb);
-    expect(sb.run(inst(sb, mf, "--components", "aybar")).code).toBe(0);
-    const r = sb.run(inst(sb, mf, "--components", "aybar"), { STUB_PGREP_MATCH: "AyBar" });
+    expect(sb.run(inst(sb, mf, "--components", "ay-bar")).code).toBe(0);
+    const app = Bun.spawn(["/bin/sleep", "60"]);
+    running(sb, [app.pid, join(sb.apps, "ay-bar.app/Contents/MacOS/AyBar")]);
+    const r = sb.run(inst(sb, mf, "--components", "ay-bar"));
     expect(r.code).toBe(0);
     expect(r.out).toContain("already installed");
+    expect(app.exitCode).toBe(null);
+    app.kill();
+    expect(sb.callsOf("open")).toEqual([]);
+  });
+
+  test("ay-bar is the name people see, aybar still works", () => {
+    const sb = box();
+    const r = sb.run(inst(sb, manifest(sb), "--components", "ay-bar", "--dry-run"));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("download ay-bar 0.1.0");
+    expect(r.out).not.toMatch(/AyBar[ .](?!0)/);
+    expect(sb.run(inst(sb, manifest(sb), "--components", "aybar", "--dry-run")).out).toBe(r.out);
+    expect(sb.run(inst(sb, manifest(sb), "--components", "nope")).err).toContain("known: gateway,bulkhead,logbook,ay-bar,ay");
+  });
+});
+
+describe("from AyBar.app to ay-bar.app", () => {
+  const COMP = ["--components", "gateway,ay-bar"];
+
+  test("an AyBar.app we installed is quit, replaced by ay-bar.app and opened again", async () => {
+    const sb = box();
+    const before = sb.snapshot();
+    expect(sb.run(inst(sb, manifest(sb), ...COMP)).code).toBe(0);
+    const old = asOldAyBar(sb);
+    const app = Bun.spawn(["/bin/sleep", "60"]);
+    running(sb, [app.pid, join(old, "Contents/MacOS/AyBar")]);
+    const dry = sb.run(inst(sb, manifest(sb), ...COMP, "--dry-run"));
+    expect(dry.out).toContain(`remove ${old}`);
+    expect(existsSync(old)).toBe(true);
+    const r = sb.run(inst(sb, manifest(sb), ...COMP));
+    expect(r.code).toBe(0);
+    await app.exited;
+    expect(existsSync(old)).toBe(false);
+    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/Info.plist"))).toBe(true);
+    expect(sb.callsOf("open")).toEqual([`open\t${join(sb.apps, "ay-bar.app")}`]);
+    expect(sb.run(inst(sb, manifest(sb), ...COMP)).out).toContain("nothing to do");
+    expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);
+    expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(false);
+    expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
+  });
+
+  test("one that was not running is not opened", () => {
+    const sb = box();
+    expect(sb.run(inst(sb, manifest(sb), ...COMP)).code).toBe(0);
+    const old = asOldAyBar(sb);
+    expect(sb.run(inst(sb, manifest(sb), ...COMP)).code).toBe(0);
+    expect(existsSync(old)).toBe(false);
+    expect(sb.callsOf("open")).toEqual([]);
+  });
+
+  test("an AyBar.app we did not install stays, running or not, and is reported", () => {
+    for (const more of [[], ["--adopt", "--force"]]) {
+      const sb = box();
+      const theirs = join(sb.apps, "AyBar.app/Contents/MacOS");
+      mkdirSync(theirs, { recursive: true });
+      writeFileSync(join(theirs, "AyBar"), "theirs\n");
+      const app = Bun.spawn(["/bin/sleep", "60"]);
+      running(sb, [app.pid, join(theirs, "AyBar")]);
+      const r = sb.run(inst(sb, manifest(sb), ...COMP, ...more));
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("AyBar.app was not installed by ay-shipyard and stays as it is");
+      expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);
+      expect(app.exitCode).toBe(null);
+      app.kill();
+      expect(readFileSync(join(theirs, "AyBar"), "utf8")).toBe("theirs\n");
+      expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(false);
+    }
+  });
+
+  test("a gateway upgrade that rolls back leaves the old app in place", () => {
+    const sb = box();
+    expect(sb.run(inst(sb, manifest(sb), ...COMP)).code).toBe(0);
+    const old = asOldAyBar(sb);
+    const bad = rel.make("0.4.0", { mode: "fail" });
+    const r = sb.run(inst(sb, manifest(sb, { ...fullSpec(), gateway: { version: "0.4.0", shas: bad } }, "bad.txt"), ...COMP));
+    expect(r.code).toBe(1);
+    expect(existsSync(old)).toBe(true);
+    expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(false);
+  });
+
+  test("uninstall quits and removes an AyBar.app of an older install", async () => {
+    const sb = box();
+    expect(sb.run(inst(sb, manifest(sb), ...COMP)).code).toBe(0);
+    const old = asOldAyBar(sb);
+    const app = Bun.spawn(["/bin/sleep", "60"]);
+    running(sb, [app.pid, join(old, "Contents/MacOS/AyBar")]);
+    expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
+    await app.exited;
+    expect(existsSync(old)).toBe(false);
+    expect(sb.callsOf("open")).toEqual([]);
+  });
+});
+
+describe("the client key file ay-bar reads", () => {
+  const FILE = ".config/aybar/gateway.json";
+  const COMP = ["--components", "gateway,ay-bar"];
+
+  test("is written 0600 with the gateway's client key, and uninstall takes it back", () => {
+    const sb = box();
+    const r = sb.run(inst(sb, manifest(sb), ...COMP));
+    expect(r.code).toBe(0);
+    expect(JSON.parse(sb.read(FILE))).toEqual({ api_key: sb.clientKey() });
+    expect(fileMode(sb.h(FILE))).toBe("600");
+    expect(r.all).not.toContain(sb.clientKey());
+    expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
+    expect(sb.exists(".config/aybar")).toBe(false);
+  });
+
+  test("needs both the gateway and ay-bar, whichever comes first", () => {
+    const sb = box();
+    expect(sb.run(inst(sb, manifest(sb), "--components", "gateway")).code).toBe(0);
+    expect(sb.exists(FILE)).toBe(false);
+    expect(sb.run(inst(sb, manifest(sb), "--components", "ay-bar")).code).toBe(0);
+    expect(JSON.parse(sb.read(FILE))).toEqual({ api_key: sb.clientKey() });
+  });
+
+  test("one of yours, or one you changed, is never touched", () => {
+    const sb = box();
+    mkdirSync(sb.h(".config/aybar"), { recursive: true });
+    writeFileSync(sb.h(FILE), '{"api_key":"mine"}');
+    expect(sb.run(inst(sb, manifest(sb), ...COMP)).code).toBe(0);
+    expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);
+    expect(sb.read(FILE)).toBe('{"api_key":"mine"}');
+
+    const b = box();
+    expect(b.run(inst(b, manifest(b), ...COMP)).code).toBe(0);
+    writeFileSync(b.h(FILE), '{"api_key":"other"}');
+    expect(b.run(inst(b, manifest(b), ...COMP)).code).toBe(0);
+    const u = b.run(["uninstall", "--yes"]);
+    expect(u.code).toBe(0);
+    expect(u.out).toContain("gateway.json (you edited it)");
+    expect(b.read(FILE)).toBe('{"api_key":"other"}');
+  });
+
+  test("one you removed stays removed", () => {
+    const sb = box();
+    expect(sb.run(inst(sb, manifest(sb), ...COMP)).code).toBe(0);
+    rmSync(sb.h(FILE));
+    expect(sb.run(inst(sb, manifest(sb), ...COMP)).code).toBe(0);
+    expect(sb.run(inst(sb, manifest(sb), ...COMP)).code).toBe(0);
+    expect(sb.exists(FILE)).toBe(false);
   });
 });
 

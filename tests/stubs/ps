@@ -1,5 +1,8 @@
 #!/bin/bash
-# shows only the processes a test lists in $STUB_STATE/ps.out, never the real ones
+# shows only the processes a test lists in $STUB_STATE/ps.out that still run, never the real ones
 . "$(dirname "$0")/_lib.sh"
 stub_log "$*"
-cat "$STUB_STATE/ps.out" 2>/dev/null || true
+[ -f "$STUB_STATE/ps.out" ] || exit 0
+while read -r pid exe; do
+	case "$(/bin/ps -o stat= -p "$pid")" in '' | Z*) ;; *) echo "  $pid $exe" ;; esac
+done <"$STUB_STATE/ps.out"

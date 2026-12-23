@@ -60,13 +60,16 @@ logbook.sha256.amd64=2fb73764a30ade62d8f7adc4618d37353c09abe8f54faf8e0eee97b2164
 logbook.gateway=0.5.1
 logbook.min_macos=12.0
 
-# AyBar menu bar app, one universal zip
+# ay-bar menu bar app, one universal zip. aybar is its old name, kept in these keys.
+# asset_next: the name of the zip from the release that renames the app; the
+# cascade makes it the asset when it moves to that release
 aybar.release=github
 aybar.version=0.4.1
 aybar.repo=https://github.com/tanguc/ay-bar
 aybar.src_name=ay-bar
 aybar.release_base=https://github.com/tanguc/ay-bar/releases/download
 aybar.asset=AyBar_{version}_darwin_{arch}.zip
+aybar.asset_next=ay-bar_{version}_darwin_{arch}.zip
 aybar.arch=universal
 aybar.sha256.universal=a457b95cdc6bd70e8523d522052254d48fc542e7105740f85dc7f74c75e5ff68
 aybar.bundle_id=com.tanguc.aybar
@@ -77,7 +80,6 @@ ay.release=github
 ay.version=0.10.0
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
-ay.api=https://api.github.com/repos/tanguc/ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
 ay.sha256.aarch64=18f3d2785fe94187a8c892bcc75d50cbd91ef76df256befecd836bf5f475dd88
@@ -93,14 +95,14 @@ usage() {
 	cat <<'EOF'
 usage: install.sh [install|uninstall|status|doctor] [options]
 
-  --components LIST      gateway,bulkhead,logbook,aybar,ay (default: every component
+  --components LIST      gateway,bulkhead,logbook,ay-bar,ay (default: every component
                          with a release except logbook, which stays when it is
                          installed already; with --src-dir also gateway,bulkhead,ay)
   --source release|build release: components with a release are downloaded, the rest
                          built from checkouts. build: everything built from checkouts
   --src-dir DIR          parent of local checkouts (DIR/ay-gateway, DIR/ay-bulkhead, ...)
   --src NAME=PATH        build one component from this checkout even when it has a
-                         release, e.g. --src aybar=~/code/ay-bar
+                         release, e.g. --src ay-bar=~/code/ay-bar
   --release-base-url URL release mirror laid out as URL/<repo>/v<version>/<asset>
                          (https:// or file://)
   --manifest FILE        component manifest to use instead of the built-in one
@@ -612,6 +614,11 @@ COMPONENTS=""
 # installed here is skipped with a note instead of stopping the run
 DEFAULTED=0
 
+# component names as people see them
+shown() {
+	printf '%s\n' "${1//aybar/ay-bar}"
+}
+
 has_release() {
 	local r
 	r=$(mf_get "$1.release")
@@ -644,10 +651,10 @@ resolve_components() {
 	list=""
 	for c in ${OPT_COMPONENTS:-$(default_components)}; do
 		[ -z "$c" ] && continue
-		# the AyBar repository is tanguc/ay-bar; its component keeps the old name
+		# aybar is its old name, still used inside and in the statistics
 		[ "$c" = ay-bar ] && c=aybar
 		if ! contains_word "$ALL_COMPONENTS" "$c"; then
-			printf 'error: unknown component: %s (known: %s)\n' "$c" "$ALL_COMPONENTS" >&2
+			printf 'error: unknown component: %s (known: %s)\n' "$c" "$(shown "$ALL_COMPONENTS")" >&2
 			exit 2
 		fi
 		list="${list:+$list,}$c"
@@ -678,7 +685,7 @@ on_exit() {
 	case "$code" in
 	0 | 2 | 3 | 130) ;;
 	*)
-		printf 'error: stopped during step: %s\n' "$STEP" >&2
+		printf 'error: stopped during step: %s\n' "${STEP/ aybar/ ay-bar}" >&2
 		log_line "stopped (exit $code)"
 		if [ "$LOG_OPEN" = 1 ] && [ "$CMD" = install ]; then
 			printf 'log: %s\n' "$LOG_FILE" >&2
@@ -736,6 +743,7 @@ init_paths() {
 	INSTALL_ID_FILE="$AY_CONFIG_DIR/install-id"
 	AYBAR_DIR="$HOME/.aybar"
 	AYBAR_CREDS="$AYBAR_DIR/credentials.json"
+	AYBAR_GW_JSON="$HOME/.config/aybar/gateway.json"
 	LB_CONFIG_DIR="$HOME/.config/llm-archive"
 	LB_CONFIG="$LB_CONFIG_DIR/archive.yaml"
 	LB_DATA="$HOME/.local/share/llm-archive"
@@ -1463,7 +1471,7 @@ src_for() {
 	if [ -n "$SRC_DIR" ]; then
 		name=$(mf_get "$comp.src_name")
 		p="${SRC_DIR/#\~/$HOME}/$name"
-		# checkouts made before the AyBar repository became ay-bar
+		# checkouts made before the repository became ay-bar
 		[ -d "$p" ] || [ "$comp" != aybar ] || p="${SRC_DIR/#\~/$HOME}/aybar"
 		if [ -d "$p" ]; then
 			printf '%s\n' "$p"
@@ -1539,6 +1547,9 @@ GW_SOURCE=""
 GW_FETCH=0
 SKIP_COMPONENTS=""
 AYBAR_DEST=""
+# the AyBar.app of an earlier install, removed once ay-bar.app is in place
+AYBAR_OLD=""
+AYBAR_REOPEN=0
 # shellcheck disable=SC2034 # some are only read through cvar
 MODE_gateway="" MODE_bulkhead="" MODE_logbook="" MODE_ay="" MODE_aybar=""
 TARGET_gateway="" TARGET_bulkhead="" TARGET_logbook="" TARGET_ay="" TARGET_aybar=""
@@ -1575,10 +1586,10 @@ comp_source() {
 # note; one they named stops the run
 skip_or_error() {
 	if [ "$DEFAULTED" = 1 ] && [ "$1" != gateway ]; then
-		say "skipping $1, it $2"
+		say "skipping $(shown "$1"), it $2"
 		SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}$1"
 	else
-		add_error "$1 $2"
+		add_error "$(shown "$1") $2"
 	fi
 }
 
@@ -1623,32 +1634,6 @@ asset_name() {
 	mf_get "$1.asset" | sed -e "s/{version}/$2/g" -e "s/{arch}/$(asset_arch "$1")/g"
 }
 
-repo_slug() {
-	mf_get "$1.repo" | sed -n 's#^https://github\.com/\([^/]*/[^/]*\)$#\1#p'
-}
-
-# a private repository's assets come through the API or gh; a mirror needs neither
-private_release() {
-	[ "$(mf_get "$1.private")" = 1 ] && [ -z "$RELEASE_BASE_URL" ]
-}
-
-gh_token() {
-	printf '%s' "${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-}
-
-PRIVATE_VIA=""
-
-private_access() {
-	if [ -n "$(gh_token)" ]; then
-		PRIVATE_VIA=token
-	elif has_cmd gh && gh auth status --hostname github.com </dev/null >/dev/null 2>&1; then
-		PRIVATE_VIA=gh
-	else
-		return 1
-	fi
-	return 0
-}
-
 # plan_release COMP FILE...: FILE are the installed paths the release provides;
 # nothing is downloaded when the version is installed and those files are intact
 plan_release() {
@@ -1656,15 +1641,11 @@ plan_release() {
 	shift
 	ver=$(mf_get "$comp.version")
 	if [ -z "$ver" ]; then
-		add_error "$comp: the manifest marks a release but names no version"
+		add_error "$(shown "$comp"): the manifest marks a release but names no version"
 		return 1
 	fi
 	if [ -z "$(mf_get "$comp.sha256.$(asset_arch "$comp")")" ] && [ -z "$RELEASE_BASE_URL" ]; then
-		add_error "the manifest pins no checksum for $comp on $(asset_arch "$comp")"
-		return 1
-	fi
-	if private_release "$comp" && ! private_access; then
-		skip_or_error "$comp" "is in the private repository $(repo_slug "$comp"): set GH_TOKEN to a token that can read it, sign in with 'gh auth login', or build it from a checkout with --src $comp=PATH"
+		add_error "the manifest pins no checksum for $(shown "$comp") on $(asset_arch "$comp")"
 		return 1
 	fi
 	printf -v "TARGET_$comp" '%s' "$ver"
@@ -1838,31 +1819,40 @@ plan_ay() {
 	check_config_target "$AY_CONFIG" "ay config"
 }
 
-# where AyBar goes: where an earlier run put it, else /Applications when it is
-# writable or sudo is allowed, else ~/Applications. On a terminal the user is
+# where ay-bar goes: next to where an earlier run put it, else /Applications when it
+# is writable or sudo is allowed, else ~/Applications. On a terminal the user is
 # asked once whether sudo may copy it into /Applications.
 aybar_dest() {
-	local p dest=""
-	for p in "$APPS_DIR/AyBar.app" "$USER_APPS_DIR/AyBar.app"; do
-		if inv_get "$p" >/dev/null; then
-			dest=$p
+	local d old dest=""
+	for d in "$APPS_DIR" "$USER_APPS_DIR"; do
+		old="$d/AyBar.app"
+		if inv_get "$d/ay-bar.app" >/dev/null; then dest="$d/ay-bar.app"; fi
+		if inv_get "$old" >/dev/null; then
+			dest="$d/ay-bar.app"
+			if [ ! -e "$old" ] || [ "$FORCE" = 1 ] || [ "$(any_sha "$old")" = "$(inv_field "$old" 3)" ]; then
+				AYBAR_OLD=$old
+			else
+				say "$old, the old name of ay-bar, changed since it was installed; it stays (--force removes it)"
+			fi
+		elif [ -e "$old" ]; then
+			say "$old was not installed by ay-shipyard and stays as it is; ay-bar.app is the same app under its new name and uses the same settings, so run one of them"
 		fi
 	done
 	if [ -z "$dest" ] && [ -w "$APPS_DIR" ]; then
-		dest="$APPS_DIR/AyBar.app"
+		dest="$APPS_DIR/ay-bar.app"
 	fi
-	if [ -z "$dest" ] || [ "$dest" = "$APPS_DIR/AyBar.app" ]; then
+	if [ -z "$dest" ] || [ "$dest" = "$APPS_DIR/ay-bar.app" ]; then
 		if [ ! -w "$APPS_DIR" ] && [ "$USE_SUDO" != 1 ] && [ "$DRY_RUN" != 1 ] && [ "$YES" != 1 ] &&
-			ask_yes_no "$APPS_DIR is not writable by you. Copy AyBar there with sudo? sudo asks for your password once, for that one copy. Answer n to put it in $USER_APPS_DIR instead."; then
+			ask_yes_no "$APPS_DIR is not writable by you. Copy ay-bar there with sudo? sudo asks for your password once, for that one copy. Answer n to put it in $USER_APPS_DIR instead."; then
 			USE_SUDO=1
 		fi
 		if [ -w "$APPS_DIR" ] || [ "$USE_SUDO" = 1 ]; then
-			dest="$APPS_DIR/AyBar.app"
+			dest="$APPS_DIR/ay-bar.app"
 		elif [ -z "$dest" ]; then
-			say "$APPS_DIR is not writable by you; AyBar goes to $USER_APPS_DIR instead (--use-sudo installs it in $APPS_DIR)"
-			dest="$USER_APPS_DIR/AyBar.app"
-			if [ -e "$APPS_DIR/AyBar.app" ]; then
-				warn "$APPS_DIR/AyBar.app also exists; Spotlight and Launchpad may show both"
+			say "$APPS_DIR is not writable by you; ay-bar goes to $USER_APPS_DIR instead (--use-sudo installs it in $APPS_DIR)"
+			dest="$USER_APPS_DIR/ay-bar.app"
+			if [ -e "$APPS_DIR/ay-bar.app" ]; then
+				warn "$APPS_DIR/ay-bar.app also exists; Spotlight and Launchpad may show both"
 			fi
 		fi
 	fi
@@ -1875,15 +1865,15 @@ plan_aybar() {
 	if [ "$(comp_source aybar)" = build ]; then
 		if ! src=$(src_for aybar); then
 			if [ "$SOURCE" = build ]; then
-				say "skipping AyBar: no source checkout (pass --src aybar=PATH)"
+				say "skipping ay-bar: no source checkout (pass --src ay-bar=PATH)"
 			else
-				say "skipping AyBar: the manifest has no AyBar release and there is no checkout (pass --src aybar=PATH)"
+				say "skipping ay-bar: the manifest has no ay-bar release and there is no checkout (pass --src ay-bar=PATH)"
 			fi
 			SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
 			return 0
 		fi
 		if ! has_cmd tuist || ! developer_dir_env >/dev/null || ! has_cmd xcodebuild; then
-			say "skipping AyBar: building it needs Xcode and Tuist (brew install tuist)"
+			say "skipping ay-bar: building it needs Xcode and Tuist (brew install tuist)"
 			SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
 			return 0
 		fi
@@ -1894,10 +1884,7 @@ plan_aybar() {
 		aybar_dest
 		plan_release aybar "$AYBAR_DEST" || return 0
 	fi
-	if [ -e "$AYBAR_DEST" ] && [ "$FETCH_aybar" = 1 ] && pgrep -x AyBar >/dev/null 2>&1; then
-		add_error "AyBar is running; quit it before ay-shipyard replaces $AYBAR_DEST"
-	fi
-	check_target "$AYBAR_DEST" "AyBar.app"
+	check_target "$AYBAR_DEST" "ay-bar.app"
 }
 
 plan_install() {
@@ -1957,69 +1944,10 @@ download() {
 	mv -f "$out.part" "$out"
 }
 
-# curl for the GitHub API; the token goes in a config on stdin so it never shows
-# up in the process list
-curl_token() {
-	local accept=$1
-	shift
-	printf 'header = "Authorization: Bearer %s"\nheader = "Accept: %s"\nheader = "X-GitHub-Api-Version: 2022-11-28"\n' "$(gh_token)" "$accept" |
-		curl -fsSL --proto '=https,file' --proto-redir '=https' --retry 2 -K - "$@"
-}
-
-api_get() {
-	local comp=$1 ver=$2 file=$3 out=$4 api json i=0 name id="" slug
-	api=$(mf_get "$comp.api")
-	api=${api%/}
-	slug=$(repo_slug "$comp")
-	json="$(dirname "$out")/release.json"
-	if [ ! -f "$json" ]; then
-		log_line "read release v$ver of $slug through the API"
-		if ! curl_token application/vnd.github+json -o "$json" "$api/releases/tags/v$ver"; then
-			rm -f "$json"
-			die "cannot read release v$ver of $slug with GH_TOKEN; check that the token can read that repository"
-		fi
-	fi
-	while name=$(plutil -extract "assets.$i.name" raw -o - "$json" 2>/dev/null); do
-		if [ "$name" = "$file" ]; then
-			id=$(plutil -extract "assets.$i.id" raw -o - "$json")
-			break
-		fi
-		i=$((i + 1))
-	done
-	[ -n "$id" ] || die "release v$ver of $slug has no $file"
-	log_line "download $file of $slug v$ver (asset $id)"
-	rm -f "$out.part"
-	if ! curl_token application/octet-stream -o "$out.part" "$api/releases/assets/$id"; then
-		rm -f "$out.part"
-		die "download failed (interrupted or not found): $file of $slug v$ver"
-	fi
-	mv -f "$out.part" "$out"
-}
-
-gh_get() {
-	local comp=$1 ver=$2 file=$3 out=$4 dir slug
-	slug=$(repo_slug "$comp")
-	dir="$(dirname "$out")/gh"
-	mkdir -p "$dir"
-	log_line "gh release download v$ver -R $slug -p $file"
-	if ! gh release download "v$ver" -R "$slug" -p "$file" -D "$dir" --clobber </dev/null >/dev/null 2>&1 || [ ! -f "$dir/$file" ]; then
-		die "gh could not download $file of $slug v$ver"
-	fi
-	mv -f "$dir/$file" "$out"
-}
-
-# release_get COMP VERSION FILE OUT: one file of a release, from the mirror, the
-# public download URL, or for a private repository the API or gh
+# release_get COMP VERSION FILE OUT: one file of a release, from the mirror or
+# the public download URL
 release_get() {
 	local comp=$1 ver=$2 file=$3 out=$4 base
-	if private_release "$comp"; then
-		if [ "$PRIVATE_VIA" = gh ]; then
-			gh_get "$comp" "$ver" "$file" "$out"
-		else
-			api_get "$comp" "$ver" "$file" "$out"
-		fi
-		return 0
-	fi
 	if [ -n "$RELEASE_BASE_URL" ]; then
 		base="${RELEASE_BASE_URL%/}/$(mf_get "$comp.src_name")"
 	else
@@ -2073,7 +2001,7 @@ fetch_release() {
 	asset=$(asset_name "$comp" "$ver")
 	dir="$STAGE/$comp"
 	if [ "$DRY_RUN" = 1 ]; then
-		dry "download $comp $ver: checksums.txt and $asset, verify SHA-256"
+		dry "download $(shown "$comp") $ver: checksums.txt and $asset, verify SHA-256"
 		return 0
 	fi
 	fetch_checksums "$comp"
@@ -2243,41 +2171,52 @@ fetch_ay() {
 	STAGED_ay="$STAGE/ay"
 }
 
+# releases up to 0.4.1 call the bundle AyBar.app
+aybar_app_in() {
+	local app
+	for app in "$1/ay-bar.app" "$1/AyBar.app"; do
+		if [ -d "$app" ] && [ ! -L "$app" ]; then
+			printf '%s\n' "$app"
+			return 0
+		fi
+	done
+	return 1
+}
+
 fetch_aybar() {
-	local src devdir app bid want
+	local src devdir app bid want name
 	step "fetch aybar"
 	if [ "$MODE_aybar" = release ]; then
 		[ "$FETCH_aybar" = 1 ] || return 0
 		fetch_release aybar
 		[ "$DRY_RUN" = 1 ] && return 0
-		app="$STAGE/aybar/x/AyBar.app"
-		[ -d "$app" ] && [ ! -L "$app" ] || die "$(asset_name aybar "$TARGET_aybar") has no AyBar.app at its top level"
+		app=$(aybar_app_in "$STAGE/aybar/x") || die "$(asset_name aybar "$TARGET_aybar") has no ay-bar.app at its top level"
 	else
 		src=$(src_for aybar)
 		devdir=$(developer_dir_env)
 		if [ "$DRY_RUN" = 1 ]; then
-			dry "build AyBar in $src with tuist and xcodebuild (Release)"
+			dry "build ay-bar in $src with tuist and xcodebuild (Release)"
 			return 0
 		fi
-		say "building AyBar from $src (this takes a while)"
+		say "building ay-bar from $src (this takes a while)"
 		(
 			cd "$src" &&
 				env "$devdir" tuist install &&
 				env "$devdir" tuist generate --no-open &&
-				env "$devdir" xcodebuild build -workspace AyBar.xcworkspace -scheme AyBar \
+				name=AyBar && { [ ! -d ay-bar.xcworkspace ] || name=ay-bar; } &&
+				env "$devdir" xcodebuild build -workspace "$name.xcworkspace" -scheme "$name" \
 					-configuration Release -destination 'platform=macOS' \
 					-derivedDataPath "$STAGE/aybar/dd"
 		) >>"$LOG_BUF.build" 2>&1 || {
 			tail -n 20 "$LOG_BUF.build" >&2
-			die "building AyBar failed"
+			die "building ay-bar failed"
 		}
-		app="$STAGE/aybar/dd/Build/Products/Release/AyBar.app"
-		[ -d "$app" ] || die "the AyBar build produced no app at $app"
+		app=$(aybar_app_in "$STAGE/aybar/dd/Build/Products/Release") || die "the ay-bar build produced no app"
 	fi
 	bid=$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null || true)
 	want=$(mf_get aybar.bundle_id)
-	[ "$bid" = "$want" ] || die "AyBar.app has bundle id '$bid', expected $want"
-	note_quarantine "$app" AyBar.app
+	[ "$bid" = "$want" ] || die "$(basename "$app") has bundle id '$bid', expected $want"
+	note_quarantine "$app" ay-bar.app
 	AYBAR_STAGED=$app
 }
 
@@ -2825,6 +2764,7 @@ rollback_gateway() {
 	else
 		err "upgrade failed its health check and the previous version does not answer either; see $GW_LOG_DIR"
 	fi
+	reopen_aybar
 	exit 1
 }
 
@@ -2863,7 +2803,7 @@ reset_management_key() {
 		return 0
 	fi
 	[ "$(inv_field "$GW_CONFIG" 3 || true)" != "$(sha256_of "$GW_CONFIG")" ] || clean=1
-	# AyBar's copy of the lost key, when the installer put it there
+	# ay-bar's copy of the lost key, when the installer put it there
 	case "$(state_get aybar_key)" in created-*)
 		remove_aybar_key
 		state_set aybar_key ""
@@ -2930,7 +2870,7 @@ apply_gateway_config() {
 }
 
 # a gateway with a management key nobody can read (or none at all) is useless to
-# ay and AyBar; say so once
+# ay and ay-bar; say so once
 mgmt_note() {
 	local have
 	[ "$DRY_RUN" = 1 ] && return 0
@@ -2938,9 +2878,9 @@ mgmt_note() {
 	[ "$(state_get mgmt_note)" = 1 ] && return 0
 	have=$(yaml_key_value "$GW_CONFIG" secret-key)
 	if [ -n "$have" ]; then
-		say "the gateway has a management key but $MGMT_KEY_FILE does not exist, so ay login and AyBar cannot change the gateway. Rerun with --new-management-key to make a new one, or write the plain key there (one line, mode 0600) or into AY_GATEWAY_MANAGEMENT_KEY"
+		say "the gateway has a management key but $MGMT_KEY_FILE does not exist, so ay login and ay-bar cannot change the gateway. Rerun with --new-management-key to make a new one, or write the plain key there (one line, mode 0600) or into AY_GATEWAY_MANAGEMENT_KEY"
 	else
-		say "$GW_CONFIG was kept as it is and has no management.secret-key; to let ay and AyBar change the gateway, set a key there and write the same plain key to $MGMT_KEY_FILE (one line, mode 0600)"
+		say "$GW_CONFIG was kept as it is and has no management.secret-key; to let ay and ay-bar change the gateway, set a key there and write the same plain key to $MGMT_KEY_FILE (one line, mode 0600)"
 	fi
 	state_set mgmt_note 1
 }
@@ -3071,6 +3011,15 @@ apply_logbook() {
 		put_config "$rendered" "$LB_CONFIG" logbook || true
 	fi
 	ensure_dir "$LB_LOG_DIR" 755 logbook log
+	if [ -z "$LOGBOOK_RECEIVER" ] && ! inv_get "$LB_CONFIG" >/dev/null; then
+		# a config you wrote: remembered, so --adopt is needed once
+		if [ "$DRY_RUN" = 1 ]; then
+			dry "keep existing $LB_CONFIG as is (adopted)"
+		else
+			inv_put file "$LB_CONFIG" "$(sha256_of "$LB_CONFIG")" adopted - logbook config -
+			say "kept your $LB_CONFIG as is"
+		fi
+	fi
 	if [ "$NO_SERVICE" = 1 ]; then
 		say "--no-service: no LaunchAgents for the logbook writer and sender"
 		return 0
@@ -3079,6 +3028,10 @@ apply_logbook() {
 	render_plist "$LB_WRITER_LABEL" "$LB_LOG_DIR" archive-writer "$BIN_DIR/archive-write" --config "$LB_CONFIG" \
 		--usage-ledger "$(lb_phys_data)/usage" >"$rendered"
 	put_agent "$LB_WRITER_LABEL" "$rendered" logbook || true
+	if ! logbook_has_receiver; then
+		remove_logbook_sender
+		return 0
+	fi
 	rendered="$TMP_ROOT/$LB_SENDER_LABEL.plist"
 	render_plist "$LB_SENDER_LABEL" "$LB_LOG_DIR" archive-sender "$BIN_DIR/archive-send" --config "$LB_CONFIG" >"$rendered"
 	if put_agent "$LB_SENDER_LABEL" "$rendered" logbook; then
@@ -3087,6 +3040,33 @@ apply_logbook() {
 }
 
 LB_SENDER_STARTED=0
+
+# ay-logbook wants sender.host in every config; its local-only example fills it
+# with a documentation address (192.0.2.x), which means there is no receiver
+logbook_has_receiver() {
+	local host
+	[ -z "$LOGBOOK_RECEIVER" ] || return 0
+	[ "$(inv_field "$LB_CONFIG" 4 || true)" != created ] || return 0
+	host=$(yaml_key_value "$LB_CONFIG" host)
+	case "${host##*@}" in '' | 192.0.2.*) return 1 ;; esac
+}
+
+# installs up to 0.7 started the sender with nowhere to send to
+remove_logbook_sender() {
+	local plist="$AGENTS_DIR/$LB_SENDER_LABEL.plist"
+	say "$LB_CONFIG names no receiver, so the logbook stays on this Mac and its sender is not started"
+	[ "$(inv_field "$plist" 3 || true)" = "$(sha256_of "$plist" 2>/dev/null)" ] && [ -f "$plist" ] || return 0
+	[ "$(inv_field "$plist" 4 || true)" = created ] || return 0
+	launchctl_bootout "$LB_SENDER_LABEL"
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "remove $plist"
+		return 0
+	fi
+	rm -f "$plist"
+	inv_del "$plist"
+	CHANGES=$((CHANGES + 1))
+	say "removed $plist"
+}
 
 apply_ay() {
 	local rendered
@@ -3199,10 +3179,10 @@ apply_aybar() {
 		return 0
 	fi
 	if [ -z "$AYBAR_STAGED" ]; then
-		say "AyBar $TARGET_aybar is already installed in $AYBAR_DEST"
-	elif put_file "$AYBAR_STAGED" "$AYBAR_DEST" 755 aybar app; then
+		say "ay-bar $TARGET_aybar is already installed in $AYBAR_DEST"
+	elif quit_app "$AYBAR_DEST" && put_file "$AYBAR_STAGED" "$AYBAR_DEST" 755 aybar app; then
 		AYBAR_INSTALLED=1
-		# made before AyBar's first start does it, so purge knows it is not yours
+		# made before ay-bar's first start does it, so purge knows it is not yours
 		[ -L "$AYBAR_DIR" ] || ensure_dir "$AYBAR_DIR" 700 aybar creds
 	fi
 	if [ "$MODE_aybar" = build ]; then
@@ -3211,7 +3191,80 @@ apply_aybar() {
 	record_component aybar
 }
 
-# AyBar keeps the gateway management key in ~/.aybar/credentials.json, one flat
+# last, when nothing can roll back any more: the old bundle goes, and ay-bar is
+# opened again if this run closed it
+finish_aybar() {
+	local line backup
+	if [ -n "$AYBAR_OLD" ]; then
+		step "install aybar"
+		quit_app "$AYBAR_OLD"
+		line=$(inv_get "$AYBAR_OLD" || true)
+		backup=$(printf '%s' "$line" | cut -f5)
+		if [ "$DRY_RUN" = 1 ]; then
+			dry "remove $AYBAR_OLD, which $AYBAR_DEST replaces"
+		else
+			if [ "$(printf '%s' "$line" | cut -f8)" = sudo ]; then
+				sudo_step "removing $AYBAR_OLD" /bin/rm -rf "$AYBAR_OLD" || die "cannot remove $AYBAR_OLD"
+			else
+				safe_rm_rf "$AYBAR_OLD" || die "cannot remove $AYBAR_OLD"
+			fi
+			if [ "$(printf '%s' "$line" | cut -f4)" = adopted ] && [ -e "$backup" ]; then
+				mv -f "$backup" "$AYBAR_OLD" || die "cannot restore $backup"
+				say "restored the original $AYBAR_OLD"
+			fi
+			inv_del "$AYBAR_OLD"
+			CHANGES=$((CHANGES + 1))
+			say "removed $AYBAR_OLD; the app is now $AYBAR_DEST"
+		fi
+	fi
+	reopen_aybar
+}
+
+reopen_aybar() {
+	local app=$AYBAR_DEST
+	[ "$AYBAR_REOPEN" = 1 ] || return 0
+	AYBAR_REOPEN=0
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "open $app"
+	elif open "$app" >/dev/null 2>&1; then
+		AYBAR_INSTALLED=0
+		say "opened $app again"
+	fi
+}
+
+# ay-bar reads Claude's limits through the gateway with the client key in this file
+apply_aybar_client_key() {
+	local dir rendered key
+	dir=$(dirname "$AYBAR_GW_JSON")
+	if [ "$DRY_RUN" = 1 ]; then
+		if contains_word "$COMPONENTS" aybar && ! contains_word "$SKIP_COMPONENTS" aybar && [ -n "$CLIENT_KEY" ] && [ ! -e "$AYBAR_GW_JSON" ]; then
+			dry "install $AYBAR_GW_JSON"
+		fi
+		return 0
+	fi
+	contains_word "$(state_get components)" aybar && contains_word "$(state_get components)" gateway && [ -f "$GW_CONFIG" ] || return 0
+	[ ! -L "$dir" ] && [ ! -L "$AYBAR_GW_JSON" ] || return 0
+	if inv_get "$AYBAR_GW_JSON" >/dev/null; then
+		if [ ! -e "$AYBAR_GW_JSON" ]; then
+			inv_del "$AYBAR_GW_JSON"
+			return 0
+		fi
+		[ "$(sha256_of "$AYBAR_GW_JSON")" = "$(inv_field "$AYBAR_GW_JSON" 3)" ] || return 0
+	else
+		# one you wrote, or removed after an earlier run made it
+		[ ! -e "$AYBAR_GW_JSON" ] && [ "$(state_get aybar_client_key)" != 1 ] || return 0
+	fi
+	key=$(first_client_key "$GW_CONFIG")
+	case "$key" in '' | *[!A-Za-z0-9._-]*) return 0 ;; esac
+	step "install aybar"
+	rendered="$TMP_ROOT/gateway.json"
+	(umask 077 && printf '{"api_key":"%s"}\n' "$key" >"$rendered") || die "cannot write the client key"
+	ensure_dir "$dir" 700 aybar config
+	put_file "$rendered" "$AYBAR_GW_JSON" 600 aybar clientkey || true
+	state_set aybar_client_key 1
+}
+
+# ay-bar keeps the gateway management key in ~/.aybar/credentials.json, one flat
 # JSON object of string values. We add our entry once and never touch the others.
 AYBAR_KEY=gateway-management-key
 
@@ -3230,7 +3283,7 @@ apply_aybar_key() {
 	key=$(mgmt_key_from_file) || return 0
 	step "install aybar"
 	if [ -L "$AYBAR_CREDS" ] || [ -L "$AYBAR_DIR" ]; then
-		warn "$AYBAR_CREDS is a symlink; set the gateway key in AyBar > Settings > Gateway instead"
+		warn "$AYBAR_CREDS is a symlink; set the gateway key in ay-bar > Settings > Gateway instead"
 		state_set aybar_key skipped
 		return 0
 	fi
@@ -3256,7 +3309,7 @@ apply_aybar_key() {
 		;;
 	"{"*) ;;
 	*)
-		warn "$AYBAR_CREDS is not a JSON object; set the gateway key in AyBar > Settings > Gateway instead"
+		warn "$AYBAR_CREDS is not a JSON object; set the gateway key in ay-bar > Settings > Gateway instead"
 		return 0
 		;;
 	esac
@@ -3269,7 +3322,7 @@ apply_aybar_key() {
 	(umask 077 && cp "$AYBAR_CREDS" "$tmp") || die "cannot copy $AYBAR_CREDS"
 	plutil -insert "$AYBAR_KEY" -string "$placeholder" "$tmp" >/dev/null 2>&1 || {
 		rm -f "$tmp"
-		warn "could not add the key to $AYBAR_CREDS; set it in AyBar > Settings > Gateway instead"
+		warn "could not add the key to $AYBAR_CREDS; set it in ay-bar > Settings > Gateway instead"
 		return 0
 	}
 	# the key goes through the environment, not an argument list
@@ -3281,34 +3334,43 @@ apply_aybar_key() {
 	say "added the management key to $AYBAR_CREDS"
 }
 
-# take back what apply_aybar_key added, and only that
-# stops the AyBar this uninstall is about to remove, never one from another path
-quit_aybar() {
-	local app pids pid n=0
-	app=$(awk -F'\t' '$7 == "app" { print $2; exit }' "$INVENTORY")
-	[ -n "$app" ] && [ -d "$app" ] || return 0
-	[ "$FORCE" = 1 ] || [ "$(any_sha "$app")" = "$(inv_field "$app" 3)" ] || return 0
-	pids=$(aybar_pids "$app")
+# stops the app at PATH when it runs from there, never a copy from another path
+quit_app() {
+	local app=$1 pids pid n=0
+	pids=$(app_pids "$app")
 	[ -n "$pids" ] || return 0
+	AYBAR_REOPEN=1
 	if [ "$DRY_RUN" = 1 ]; then
-		dry "quit AyBar"
+		dry "quit $app"
 		return 0
 	fi
 	for pid in $pids; do kill "$pid" 2>/dev/null || true; done
-	while [ -n "$(aybar_pids "$app")" ] && [ "$n" -lt 20 ]; do
+	while [ -n "$(app_pids "$app")" ] && [ "$n" -lt 20 ]; do
 		sleep 0.25
 		n=$((n + 1))
 	done
-	for pid in $(aybar_pids "$app"); do kill -9 "$pid" 2>/dev/null || true; done
-	say "quit AyBar"
+	for pid in $(app_pids "$app"); do kill -9 "$pid" 2>/dev/null || true; done
+	say "quit $app"
 }
 
-aybar_pids() {
-	ps -xo pid=,comm= | AY_SHIPYARD_EXE="$1/Contents/MacOS/AyBar" awk '
+app_pids() {
+	[ -d "$1" ] || return 0
+	ps -xo pid=,comm= | AY_SHIPYARD_EXE="$1/Contents/MacOS/" awk '
 		{ pid = $1; sub(/^[ \t]*[0-9]+[ \t]+/, "") }
-		$0 == ENVIRON["AY_SHIPYARD_EXE"] { print pid }'
+		index($0, ENVIRON["AY_SHIPYARD_EXE"]) == 1 { print pid }'
 }
 
+# the apps this uninstall is about to remove, under either name
+quit_apps() {
+	awk -F'\t' '$7 == "app" { print $2 }' "$INVENTORY" >"$TMP_ROOT/apps"
+	while IFS= read -r app; do
+		[ -d "$app" ] || continue
+		[ "$FORCE" = 1 ] || [ "$(any_sha "$app")" = "$(inv_field "$app" 3)" ] || continue
+		quit_app "$app"
+	done <"$TMP_ROOT/apps"
+}
+
+# take back what apply_aybar_key added, and only that
 remove_aybar_key() {
 	local mode cur want flat tmp
 	mode=$(state_get aybar_key)
@@ -3688,7 +3750,7 @@ print_approvals() {
 		printf 'If macOS blocks one, allow it in System Settings > Privacy & Security, then start it again.\n'
 	fi
 	if [ "$AYBAR_INSTALLED" = 1 ]; then
-		say "Open AyBar with: open \"$AYBAR_DEST\""
+		say "Open ay-bar with: open \"$AYBAR_DEST\""
 		say "(if macOS blocks it: System Settings > Privacy & Security > \"Open Anyway\")"
 	fi
 	if [ "$LB_SENDER_STARTED" = 1 ]; then
@@ -3756,6 +3818,8 @@ cmd_install() {
 		apply_gateway_service
 	fi
 	apply_aybar_key
+	apply_aybar_client_key
+	finish_aybar
 	apply_path
 	STEP="done"
 	print_summary
@@ -3814,7 +3878,7 @@ remove_rc_block() {
 }
 
 cmd_uninstall() {
-	local kind path sha origin backup comp class extra cur label line n removed=0 dirs
+	local kind path sha origin backup comp class extra cur label line n removed=0 dirs app
 	step "uninstall"
 	if [ -n "$OPT_COMPONENTS" ]; then
 		printf 'error: uninstall always removes every component; drop --components\n' >&2
@@ -3863,7 +3927,7 @@ cmd_uninstall() {
 		launchctl_bootout "$label"
 	done <"$INVENTORY"
 
-	quit_aybar
+	quit_apps
 	remove_aybar_key
 	remove_ay_links
 
@@ -3922,7 +3986,7 @@ EOF2
 		# a key rotated by hand is still the file we made
 		[ "$class" != secret ] && [ "$class" != telemetry ] || cur=$sha
 		if [ "$cur" != "$sha" ] && [ "$FORCE" != 1 ] && [ "$class" != config ]; then
-			if [ "$class" = confignew ]; then
+			if [ "$class" = confignew ] || [ "$class" = clientkey ]; then
 				keep_note "$path (you edited it)"
 				[ "$DRY_RUN" = 1 ] || inv_del "$path"
 			else
@@ -3978,9 +4042,10 @@ EOF2
 		"$LB_LOG_DIR/archive-writer.out.log" "$LB_LOG_DIR/archive-writer.err.log" \
 		"$LB_LOG_DIR/archive-sender.out.log" "$LB_LOG_DIR/archive-sender.err.log"
 	if [ "$PURGE" = 1 ] && [ -n "$(awk -F'\t' -v p="$AYBAR_DIR" '$1 == p' "$dirs")" ]; then
-		# AyBar's own files, when ~/.aybar was not there before it
+		# ay-bar's own files, when ~/.aybar was not there before it
 		rm -f "$AYBAR_DIR/settings.json" "$AYBAR_DIR/status.json"
 		safe_rm_rf "$HOME/Library/Logs/AyBar"
+		safe_rm_rf "$HOME/Library/Logs/ay-bar"
 	fi
 	if [ -d "$PLUGINS_DIR/.shadow" ]; then
 		# copies the gateway makes of the plugins it loaded
@@ -4068,10 +4133,10 @@ cmd_status() {
 		return 0
 	fi
 	UID_NUM=${UID_NUM:-$(id -u)}
-	echo "components: $(state_get components)"
+	echo "components: $(shown "$(state_get components)")"
 	for c in gateway bulkhead logbook ay aybar; do
 		v=$(state_get "$c.version")
-		[ -n "$v" ] && printf '  %-9s %s\n' "$c" "$v"
+		[ -n "$v" ] && printf '  %-9s %s\n' "$(shown "$c")" "$v"
 	done
 	echo "prefix:     $(state_get prefix)"
 	echo "port:       $(state_get port)"
@@ -4092,7 +4157,7 @@ doctor_management_key() {
 	if [ ! -f "$MGMT_KEY_FILE" ]; then
 		# a recorded file that went missing is already reported above
 		inv_get "$MGMT_KEY_FILE" >/dev/null ||
-			doc_warn "no management key file at $MGMT_KEY_FILE; ay login and AyBar cannot change the gateway; install.sh --new-management-key makes a new one"
+			doc_warn "no management key file at $MGMT_KEY_FILE; ay login and ay-bar cannot change the gateway; install.sh --new-management-key makes a new one"
 		return 0
 	fi
 	mode=$(stat -f %Lp "$MGMT_KEY_FILE" 2>/dev/null || true)
@@ -4197,7 +4262,7 @@ cmd_doctor() {
 		cur=$(any_sha "$path")
 		if [ "$cur" != "$sha" ] && ! ay_login_edit_only "$path" "$extra"; then
 			case "$class" in
-			config | secret) doc_warn "changed since install: $path" ;;
+			config | secret | clientkey) doc_warn "changed since install: $path" ;;
 			*) doc_fail "changed since install: $path" ;;
 			esac
 		fi

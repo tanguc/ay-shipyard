@@ -1,5 +1,5 @@
 // the gateway management key: generated at install, kept in a 0600 file for ay
-// and in AyBar's credentials, never printed. The fake gateway hashes a plain
+// and in ay-bar's credentials, never printed. The fake gateway hashes a plain
 // secret-key at start, like the real one, and answers /v0/management/config.
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -111,7 +111,7 @@ describe("fresh install", () => {
     expect(cfg).toMatch(/^gateways:\n {2}main:\n(.*\n)*? {4}management_key_file: ~\/\.config\/ay\/main\.management-key\n/m);
   });
 
-  test("AyBar's credentials get the same key, owner only", () => {
+  test("ay-bar's credentials get the same key, owner only", () => {
     const sb = box();
     expect(sb.run(inst(sb, manifest(sb), ...STACK)).code).toBe(0);
     expect(creds(sb)).toEqual({ "gateway-management-key": key(sb) });
@@ -119,7 +119,7 @@ describe("fresh install", () => {
     expect(fileMode(sb.h(".aybar"))).toBe("700");
   });
 
-  test("without AyBar nothing is written under ~/.aybar", () => {
+  test("without ay-bar nothing is written under ~/.aybar", () => {
     const sb = box();
     expect(sb.run(inst(sb, manifest(sb), "--components", "gateway,ay")).code).toBe(0);
     expect(sb.exists(".aybar")).toBe(false);
@@ -196,7 +196,7 @@ describe("upgrade and rerun", () => {
     expect(sb.callsOf("launchctl").filter((l) => l.includes("kickstart"))).toEqual([]);
   });
 
-  test("a gateway upgrade keeps the key file, the hash and the AyBar entry", async () => {
+  test("a gateway upgrade keeps the key file, the hash and the ay-bar entry", async () => {
     const sb = box();
     expect(sb.run(inst(sb, manifest(sb), ...STACK)).code).toBe(0);
     const k = key(sb);
@@ -282,7 +282,7 @@ describe("upgrade and rerun", () => {
     expect(key(sb)).toBe(mine);
   });
 
-  test("AyBar installed in a later run gets the entry then", () => {
+  test("ay-bar installed in a later run gets the entry then", () => {
     const sb = box();
     expect(sb.run(inst(sb, manifest(sb), "--components", "gateway,ay")).code).toBe(0);
     expect(sb.exists(CREDS)).toBe(false);
@@ -290,7 +290,7 @@ describe("upgrade and rerun", () => {
     expect(creds(sb)).toEqual({ "gateway-management-key": key(sb) });
   });
 
-  test("an entry removed from AyBar later is not put back", () => {
+  test("an entry removed from ay-bar later is not put back", () => {
     const sb = box();
     expect(sb.run(inst(sb, manifest(sb), ...STACK)).code).toBe(0);
     writeFileSync(sb.h(CREDS), "{}");
@@ -300,7 +300,7 @@ describe("upgrade and rerun", () => {
   });
 });
 
-describe("existing AyBar credentials", () => {
+describe("existing ay-bar credentials", () => {
   function seed(sb: Sandbox, body: string) {
     mkdirSync(sb.h(".aybar"), { recursive: true });
     chmodSync(sb.h(".aybar"), 0o700);
@@ -429,7 +429,7 @@ describe("uninstall", () => {
     expect(sb.exists(KEYFILE)).toBe(false);
   });
 
-  test("an AyBar entry you changed since is kept", () => {
+  test("an ay-bar entry you changed since is kept", () => {
     const sb = box();
     expect(sb.run(inst(sb, manifest(sb), ...STACK)).code).toBe(0);
     writeFileSync(sb.h(CREDS), '{"gateway-management-key":"changed-by-hand-0123456789"}');
