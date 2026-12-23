@@ -114,7 +114,7 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --yes                  non-interactive; answers yes to confirmations, never to sudo
   --modify-rc            add the PATH block to the shell rc file without asking
   --shell-functions      also add the ay shell-init line (shell functions) to that
-                         block; ay, ay <name> and the ay-<name> commands need none
+                         block; ay and the ay-<name> commands need none
   --no-login             do not offer to sign in to an account at the end
   --login PROVIDER       at the end run ay login --provider PROVIDER without asking
                          (claude, codex, copilot or antigravity; opens the browser)
@@ -2184,7 +2184,7 @@ aybar_app_in() {
 }
 
 fetch_aybar() {
-	local src devdir app bid want name
+	local src devdir app bid want
 	step "fetch aybar"
 	if [ "$MODE_aybar" = release ]; then
 		[ "$FETCH_aybar" = 1 ] || return 0
@@ -2203,8 +2203,7 @@ fetch_aybar() {
 			cd "$src" &&
 				env "$devdir" tuist install &&
 				env "$devdir" tuist generate --no-open &&
-				name=AyBar && { [ ! -d ay-bar.xcworkspace ] || name=ay-bar; } &&
-				env "$devdir" xcodebuild build -workspace "$name.xcworkspace" -scheme "$name" \
+				env "$devdir" xcodebuild build -workspace AyBar.xcworkspace -scheme AyBar \
 					-configuration Release -destination 'platform=macOS' \
 					-derivedDataPath "$STAGE/aybar/dd"
 		) >>"$LOG_BUF.build" 2>&1 || {
@@ -3191,13 +3190,18 @@ apply_aybar() {
 	record_component aybar
 }
 
-# last, when nothing can roll back any more: the old bundle goes, and ay-bar is
-# opened again if this run closed it
+# last, when nothing can roll back any more: ay-bar is opened again if this run
+# closed it, and only then the old bundle goes, because the login item still
+# points at it until ay-bar has started once
 finish_aybar() {
 	local line backup
 	if [ -n "$AYBAR_OLD" ]; then
 		step "install aybar"
 		quit_app "$AYBAR_OLD"
+		if [ "$AYBAR_REOPEN" = 1 ]; then
+			reopen_aybar
+			wait_login_item
+		fi
 		line=$(inv_get "$AYBAR_OLD" || true)
 		backup=$(printf '%s' "$line" | cut -f5)
 		if [ "$DRY_RUN" = 1 ]; then
@@ -3218,6 +3222,16 @@ finish_aybar() {
 		fi
 	fi
 	reopen_aybar
+}
+
+# ay-bar sets this default once it has taken over the login item of AyBar.app
+wait_login_item() {
+	local n=0
+	[ "$DRY_RUN" != 1 ] || return 0
+	while [ "$n" -lt 20 ] && [ "$(defaults read "$(mf_get aybar.bundle_id)" loginItemMovedToNewName 2>/dev/null || true)" != 1 ]; do
+		sleep 0.25
+		n=$((n + 1))
+	done
 }
 
 reopen_aybar() {

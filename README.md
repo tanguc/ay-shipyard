@@ -2,7 +2,7 @@
 
 One command that installs, updates and removes AyStack on a Mac: Claude Code on several AI accounts, through a gateway that runs on your own machine.
 
-You sign in to each account once. Then `ay` starts Claude Code on your default account and `ay work` on the one you named work, and a menu bar app shows how much of each limit is left. Everything goes into your home folder and the Applications folder, the installer keeps a list of every file it writes, and `uninstall` takes them out again.
+You sign in to each account once. Then `ay` starts Claude Code on your default account and `ay-work` on the one you named work, and a menu bar app shows how much of each limit is left. Everything goes into your home folder and the Applications folder, the installer keeps a list of every file it writes, and `uninstall` takes them out again.
 
 ## Quick start
 
@@ -33,7 +33,7 @@ On the way it asks up to five questions:
 Then open a new terminal, so the `PATH` change counts, and:
 
 1. Run `ay`. It starts Claude Code on the first Claude account you signed in.
-2. Run `ay login` to add another account, and `ay <name>` to use it.
+2. Run `ay login work` to add another account under the name work, then `ay-work` to use it (`ay work` does the same).
 3. Run `open -a ay-bar` for the menu bar app.
 
 To see what the installer would do without changing anything, run it with `-s -- --dry-run` after `bash`. To check the script before running it:
@@ -64,7 +64,7 @@ curl -fsSL https://ay.sergentanguc.com/download | bash -s -- --components gatewa
 
 The names are `gateway`, `bulkhead`, `logbook`, `ay-bar` and `ay`. Your settings end up in `~/.config/ay/config.yaml` and `~/.config/ay-gateway/config.yaml`, your sign-ins in `~/.ay-gateway`. [docs/components.md](docs/components.md) lists every file.
 
-A normal install never calls `sudo`. It needs no Homebrew, no password manager and no developer tools.
+The installer never calls `sudo` unless you agree to it. It needs no Homebrew, no password manager and no developer tools.
 
 ## Permissions
 

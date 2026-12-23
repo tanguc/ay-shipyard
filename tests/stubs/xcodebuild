@@ -1,5 +1,5 @@
 #!/bin/bash
-# fake xcodebuild: produces a minimal AyBar.app under -derivedDataPath
+# fake xcodebuild: produces a minimal ay-bar.app under -derivedDataPath
 . "$(dirname "$0")/_lib.sh"
 printf 'xcodebuild\t%s\t%s DEVELOPER_DIR=%s\n' "$(pwd)" "$*" "${DEVELOPER_DIR:-}" >>"${STUB_LOG:-/dev/null}"
 dd="" prev=""
@@ -8,11 +8,11 @@ for a in "$@"; do
 	prev=$a
 done
 [ -n "$dd" ] || exit 0
-app="$dd/Build/Products/Release/AyBar.app"
+app="$dd/Build/Products/Release/ay-bar.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks/Fake.framework/Versions/A"
 ln -sfn A "$app/Contents/Frameworks/Fake.framework/Versions/Current"
-printf '#!/bin/sh\necho aybar %s\n' "${STUB_BUILD_TAG:-1}" >"$app/Contents/MacOS/AyBar"
-chmod +x "$app/Contents/MacOS/AyBar"
+printf '#!/bin/sh\necho aybar %s\n' "${STUB_BUILD_TAG:-1}" >"$app/Contents/MacOS/ay-bar"
+chmod +x "$app/Contents/MacOS/ay-bar"
 cat >"$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

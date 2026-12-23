@@ -226,12 +226,12 @@ describe("ay-bar", () => {
     const src = makeSources(join(sb.root, "src"));
     expect(sb.run(["install", "--yes", "--source", "build", "--components", "ay-bar", "--src-dir", src]).code).toBe(0);
     const app = Bun.spawn(["/bin/sleep", "60"]);
-    running(sb, [app.pid, join(sb.apps, "ay-bar.app/Contents/MacOS/AyBar")]);
+    running(sb, [app.pid, join(sb.apps, "ay-bar.app/Contents/MacOS/ay-bar")]);
     const r = sb.run(["install", "--yes", "--source", "build", "--components", "ay-bar", "--src-dir", src], { STUB_BUILD_TAG: "2" });
     expect(r.code).toBe(0);
     await app.exited;
     expect(app.signalCode).toBe("SIGTERM");
-    expect(readFileSync(join(sb.apps, "ay-bar.app/Contents/MacOS/AyBar"), "utf8")).toContain("aybar 2");
+    expect(readFileSync(join(sb.apps, "ay-bar.app/Contents/MacOS/ay-bar"), "utf8")).toContain("aybar 2");
     expect(sb.callsOf("open")).toEqual([`open\t${join(sb.apps, "ay-bar.app")}`]);
   });
 
@@ -249,7 +249,7 @@ describe("ay-bar", () => {
     const src = makeSources(join(sb.root, "src"));
     expect(sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src]).code).toBe(0);
     expect(sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src], { STUB_BUILD_TAG: "2" }).code).toBe(0);
-    expect(readFileSync(join(sb.apps, "ay-bar.app/Contents/MacOS/AyBar"), "utf8")).toContain("aybar 2");
+    expect(readFileSync(join(sb.apps, "ay-bar.app/Contents/MacOS/ay-bar"), "utf8")).toContain("aybar 2");
     expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
     expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(false);
   });

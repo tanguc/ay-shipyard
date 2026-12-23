@@ -41,7 +41,7 @@ export PATH="$HOME/.local/bin:$PATH"
 # <<< ay-shipyard <<<
 ```
 
-`ay`, `ay <name>` and the `ay-<name>` commands need nothing more. With `--shell-functions`, and when `ay` is installed, the block also holds the `ay shell-init` line, which defines the ay shell functions (one per profile, named after the config's `shell_prefix`):
+`ay` and the `ay-<name>` commands need nothing more. With `--shell-functions`, and when `ay` is installed, the block also holds the `ay shell-init` line, which defines the ay shell functions (one per profile, named after the config's `shell_prefix`):
 
 ```sh
 # >>> ay-shipyard >>>

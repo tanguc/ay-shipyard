@@ -481,6 +481,12 @@ describe("ay-bar from a release", () => {
 
 describe("from AyBar.app to ay-bar.app", () => {
   const COMP = ["--components", "gateway,ay-bar"];
+  let next: Shas;
+  beforeAll(() => {
+    next = rel.component("aybar", "0.5.0");
+  });
+  // the first release with the new file names
+  const renamed = (sb: Sandbox) => manifest(sb, { ...fullSpec(), aybar: { version: "0.5.0", shas: next } }, "renamed.txt");
 
   test("an AyBar.app we installed is quit, replaced by ay-bar.app and opened again", async () => {
     const sb = box();
@@ -489,16 +495,18 @@ describe("from AyBar.app to ay-bar.app", () => {
     const old = asOldAyBar(sb);
     const app = Bun.spawn(["/bin/sleep", "60"]);
     running(sb, [app.pid, join(old, "Contents/MacOS/AyBar")]);
-    const dry = sb.run(inst(sb, manifest(sb), ...COMP, "--dry-run"));
+    const dry = sb.run(inst(sb, renamed(sb), ...COMP, "--dry-run"));
     expect(dry.out).toContain(`remove ${old}`);
     expect(existsSync(old)).toBe(true);
-    const r = sb.run(inst(sb, manifest(sb), ...COMP));
+    const r = sb.run(inst(sb, renamed(sb), ...COMP));
     expect(r.code).toBe(0);
     await app.exited;
     expect(existsSync(old)).toBe(false);
-    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/Info.plist"))).toBe(true);
+    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/MacOS/ay-bar"))).toBe(true);
     expect(sb.callsOf("open")).toEqual([`open\t${join(sb.apps, "ay-bar.app")}`]);
-    expect(sb.run(inst(sb, manifest(sb), ...COMP)).out).toContain("nothing to do");
+    // the old app goes only after ay-bar has started and moved the login item
+    expect(sb.callsOf("defaults")).toContain("defaults\tAyBar.app still there");
+    expect(sb.run(inst(sb, renamed(sb), ...COMP)).out).toContain("nothing to do");
     expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);
     expect(existsSync(join(sb.apps, "ay-bar.app"))).toBe(false);
     expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
@@ -508,9 +516,19 @@ describe("from AyBar.app to ay-bar.app", () => {
     const sb = box();
     expect(sb.run(inst(sb, manifest(sb), ...COMP)).code).toBe(0);
     const old = asOldAyBar(sb);
-    expect(sb.run(inst(sb, manifest(sb), ...COMP)).code).toBe(0);
+    expect(sb.run(inst(sb, renamed(sb), ...COMP)).code).toBe(0);
     expect(existsSync(old)).toBe(false);
     expect(sb.callsOf("open")).toEqual([]);
+  });
+
+  test("a release with the old file names is installed as ay-bar.app too, and replaced by the next one", () => {
+    const sb = box();
+    expect(sb.run(inst(sb, manifest(sb), ...COMP)).code).toBe(0);
+    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/MacOS/AyBar"))).toBe(true);
+    expect(sb.run(inst(sb, renamed(sb), ...COMP)).code).toBe(0);
+    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/MacOS/AyBar"))).toBe(false);
+    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/MacOS/ay-bar"))).toBe(true);
+    expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);
   });
 
   test("an AyBar.app we did not install stays, running or not, and is reported", () => {

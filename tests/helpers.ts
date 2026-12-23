@@ -289,6 +289,12 @@ function writeChecksums(vdir: string, names: string[], bad: string[] = []) {
   writeFileSync(join(vdir, "checksums.txt"), lines.join("\n") + "\n");
 }
 
+// ay-bar was AyBar in its files before 0.5.0
+export function ayBarNames(version: string): { exe: string; asset: string } {
+  const exe = Bun.semver.order(version, "0.5.0") < 0 ? "AyBar" : "ay-bar";
+  return { exe, asset: `${exe}_${version}_darwin_universal.zip` };
+}
+
 // release fixtures laid out like --release-base-url expects: <dir>/<repo>/v<version>/
 export class Releases {
   dir: string;
@@ -312,10 +318,11 @@ export class Releases {
     const shas: Shas = {};
     if (comp === "aybar") {
       const stage = mkdtempSync(join(this.dir, "stage-"));
-      const app = join(stage, "ay-bar.app");
+      const { exe, asset } = ayBarNames(version);
+      const app = join(stage, `${exe}.app`);
       mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
-      copyFileSync(fakeGateway(version, "tool", "arm64"), join(app, "Contents/MacOS/AyBar"));
-      chmodSync(join(app, "Contents/MacOS/AyBar"), 0o755);
+      copyFileSync(fakeGateway(version, "tool", "arm64"), join(app, `Contents/MacOS/${exe}`));
+      chmodSync(join(app, `Contents/MacOS/${exe}`), 0o755);
       writeFileSync(
         join(app, "Contents/Info.plist"),
         `<?xml version="1.0" encoding="UTF-8"?>
@@ -327,8 +334,7 @@ export class Releases {
 `,
       );
       // ditto keeps the flag of files inside the bundle, not of the bundle itself
-      if (opts.quarantine) sh(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;00000000;Safari;", join(app, "Contents/MacOS/AyBar")]);
-      const asset = `AyBar_${version}_darwin_universal.zip`;
+      if (opts.quarantine) sh(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;00000000;Safari;", join(app, `Contents/MacOS/${exe}`)]);
       sh(["/usr/bin/ditto", "-c", "-k", "--keepParent", app, join(vdir, asset)]);
       rmSync(stage, { recursive: true, force: true });
       names.push(asset);
@@ -425,6 +431,7 @@ export function writeStackManifest(path: string, spec: StackSpec, extra = ""): s
     text = setKey(text, `${comp}.version`, c.version);
     for (const arch of comp === "aybar" ? ["universal"] : ["aarch64", "amd64"]) text = setKey(text, `${comp}.sha256.${arch}`, c.shas[arch] ?? "");
     if (c.gateway !== undefined) text = setKey(text, `${comp}.gateway`, c.gateway);
+    if (comp === "aybar") text = setKey(text, "aybar.asset", ayBarNames(c.version).asset.replace(c.version, "{version}").replace("universal", "{arch}"));
     if (c.base) text = setKey(text, `${comp}.release_base`, c.base);
   }
   writeFileSync(path, text + extra);

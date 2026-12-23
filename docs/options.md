@@ -22,7 +22,7 @@ install.sh [install|uninstall|status|doctor] [options]
 | `--dry-run` | print every action and change nothing: no download, no build, no file, no log, no launchctl call that changes state |
 | `--yes` | never prompt (no sign-in question either); installs or updates Claude Code when needed; confirms `--purge`; does not edit your shell rc file, leaves permission prompts on and never agrees to sudo |
 | `--modify-rc` | add the PATH block to your shell rc file without asking |
-| `--shell-functions` | also put the `ay shell-init` line, which defines the ay shell functions, in that block; `ay`, `ay <name>` and the `ay-<name>` commands don't need them |
+| `--shell-functions` | also put the `ay shell-init` line, which defines the ay shell functions, in that block; `ay` and the `ay-<name>` commands don't need them |
 | `--no-claude-code` | don't offer to install or update Claude Code |
 | `--no-login` | don't ask to sign in to an account at the end |
 | `--login PROVIDER` | at the end run `ay login --provider PROVIDER --yes` without asking; `claude`, `codex`, `copilot` or `antigravity` |

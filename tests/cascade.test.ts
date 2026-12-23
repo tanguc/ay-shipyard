@@ -33,6 +33,7 @@ function base(gw = "0.2.0"): string {
     for (const a of c === "aybar" ? ["universal"] : ["aarch64", "amd64"]) t = set(t, `${c}.sha256.${a}`, "");
     if (c === "bulkhead" || c === "logbook") t = set(t, `${c}.gateway`, "");
   }
+  t = set(t, "aybar.asset", "AyBar_{version}_darwin_{arch}.zip");
   return t;
 }
 
