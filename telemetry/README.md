@@ -1,4 +1,6 @@
-# Install telemetry contract
+# Telemetry contracts
+
+Two payloads: the install event described first, and the [error reports](#error-reports) that `ay` and a failed installer run send.
 
 `install.sh` sends one event at the end of an `install`, `uninstall` or `doctor` run. The main README (Telemetry) says what is sent, shows the notice the installer prints, and how to turn it off. This folder holds the payload contract the installer tests check against.
 
@@ -50,4 +52,38 @@ Example body:
 
 ```json
 {"installer":"0.4.0","command":"upgrade","components":{"gateway":"0.2.1","bulkhead":"0.1.1"},"macos":"15.2","arch":"aarch64","result":"ok","failed_step":"","duration":"30-60s","selected_components":["gateway","bulkhead"],"aybar":false,"sudo_used":false,"source":"release","flags":["yes"],"install_id":"3f9c2a64-7d1e-4b58-9a0c-5e2d8f6b1a73","mac_model":"Mac16,1","cpu":"Apple M4 Pro","ram_gb":24,"disk_free":"100-250G","locale":"fr_FR","timezone":"Europe/Paris","logins":{"claude":2,"codex":1},"plugins_enabled":["account-scope"]}
+```
+
+## Error reports
+
+`POST /v1/errors` on the same host, `application/json`, at most 16 KiB. `src/errors.ts` is the contract (`validateErrors()`, `validateErrorsBody()`), tested by `errors.test.ts`. It has no imports: the receiver vendors it next to `schema.ts`.
+
+| Field | Type and rule | Example |
+| --- | --- | --- |
+| `schema` | `1` | `1` |
+| `install_id` | optional, UUID v4, lowercase, the same ID as in the install event | `"3f9c2a64-7d1e-4b58-9a0c-5e2d8f6b1a73"` |
+| `source` | `ay`, `installer` | `"ay"` |
+| `versions` | object, key one of `ay gateway bulkhead ay-bar claude installer`, value `X.Y.Z`; may be empty | `{"ay":"0.11.0"}` |
+| `macos` | `X`, `X.Y` or `X.Y.Z` | `"26.6"` |
+| `arch` | `arm64`, `amd64` | `"arm64"` |
+| `events` | list of 1 to 20 errors | |
+
+Each error, every field required:
+
+| Field | Type and rule | Example |
+| --- | --- | --- |
+| `component` | `ay`, `gateway`, `bulkhead`, `installer`, `claude-code` | `"gateway"` |
+| `code` | 1 to 40 of `a-z 0-9 _` | `"upstream_401"` |
+| `message` | at most 300 characters | `"claude answered 401"` |
+| `count` | integer, 1 to 100000 | `3` |
+| `first`, `last` | RFC 3339 in UTC, ending in `Z` | `"2026-12-23T09:00:00Z"` |
+
+The answer is 204, or 400, 413, 415 or 429 with an empty body. An unknown field at any level is refused.
+
+The sender cleans each message. Before it stores one, the receiver cleans it again with `clean()`: emails, tokens and long secrets, URL logins and query strings, paths in home, temp and volume folders, IP addresses other than loopback, `*.ghe.com` tenants and `*.local` host names are replaced by a placeholder such as `<email>`. This works on patterns, so it is a safety net and no guarantee: a sender must not rely on it.
+
+Each error is stored as one row with the arrival time, the IP address and the location looked up from it, the same as an install event and with no expiry. Errors have their own rate limit, so many of them don't push out install events.
+
+```json
+{"schema":1,"install_id":"3f9c2a64-7d1e-4b58-9a0c-5e2d8f6b1a73","source":"ay","versions":{"ay":"0.11.0","gateway":"0.2.1"},"macos":"26.6","arch":"arm64","events":[{"component":"gateway","code":"upstream_401","message":"claude answered 401","count":3,"first":"2026-12-23T09:00:00Z","last":"2026-12-23T09:05:10Z"}]}
 ```
