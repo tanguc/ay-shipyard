@@ -1,10 +1,10 @@
-// skip_permissions in the ay config: asked once when the file is first written,
-// No by default, never changed in a file that exists. Also the PATH question and
+// skip_permissions in the ay config: true when the file is first written, false
+// with --ask-permissions, never asked and never changed in a file that exists. Also the PATH question and
 // what the end of the run says about starting ay
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BASH, INSTALL, Releases, Sandbox, type Shas, writeStackManifest } from "./helpers";
+import { BASH, INSTALL, Releases, ROOT, Sandbox, type Shas, writeStackManifest } from "./helpers";
 
 setDefaultTimeout(120_000);
 
@@ -75,7 +75,8 @@ function onTty(sb: Sandbox, a: string[], prompts: string[], answers: string[], e
 }
 
 const CONFIG = ".config/ay/config.yaml";
-const ASK = "Let Claude Code run commands and edit files without asking you each time? [y/N]";
+const OFF = "Claude Code will run commands and edit files without asking. To change that, set skip_permissions: false in ~/.config/ay/config.yaml";
+const ON = "Claude Code will ask before it runs commands or edits files.";
 const onPath = (sb: Sandbox) => ({ PATH: `${sb.h(".local/bin")}:${sb.env.PATH}` });
 const perms = (sb: Sandbox) => sb.read(CONFIG).match(/^skip_permissions:.*$/gm);
 
@@ -88,49 +89,54 @@ function withoutKey(sb: Sandbox) {
   return old;
 }
 
-describe("the permissions question", () => {
-  for (const [answer, want] of [["", "false"], ["n", "false"], ["y", "true"]]) {
-    test(`answer "${answer}" writes skip_permissions: ${want}, and a rerun does not ask again`, () => {
-      const sb = box();
-      const r = onTty(sb, args(sb, "--no-login"), [ASK], [answer], onPath(sb));
-      expect(r.code).toBe(0);
-      expect(perms(sb)).toEqual([`skip_permissions: ${want}`]);
-      const again = onTty(sb, args(sb, "--no-login"), [], [], onPath(sb));
-      expect(again.code).toBe(0);
-      expect(again.out).not.toContain("without asking you");
-      expect(again.out).toContain("nothing to do");
-    });
-  }
-
-  test("--yes and no terminal both mean false, and say how to turn it on", () => {
+describe("a new ay config", () => {
+  test("skips the permission prompts without a question and says so once, on a terminal or not", () => {
+    const tty = box();
+    const r = onTty(tty, args(tty, "--no-login"), [], [], onPath(tty));
+    expect(r.code).toBe(0);
+    expect(perms(tty)).toEqual(["skip_permissions: true"]);
+    expect(r.out.split(OFF).length).toBe(2);
+    expect(r.out).not.toContain("[y/N]");
+    const again = onTty(tty, args(tty, "--no-login"), [], [], onPath(tty));
+    expect(again.code).toBe(0);
+    expect(again.out).not.toContain("without asking");
+    expect(again.out).toContain("nothing to do");
     for (const more of [["--yes"], []]) {
       const sb = box();
-      const r = sb.run(args(sb, ...more));
-      expect(r.code).toBe(0);
-      expect(r.out).not.toContain(ASK);
-      expect(perms(sb)).toEqual(["skip_permissions: false"]);
-      expect(r.out).toContain(`skip_permissions: true in ${sb.h(CONFIG)} turns that off`);
+      const q = sb.run(args(sb, ...more));
+      expect(q.code).toBe(0);
+      expect(perms(sb)).toEqual(["skip_permissions: true"]);
+      expect(q.out).toContain(OFF);
     }
   });
 
-  test("--skip-permissions answers yes without asking", () => {
+  test("--ask-permissions keeps the prompts", () => {
     const sb = box();
-    const r = onTty(sb, args(sb, "--no-login", "--skip-permissions"), [], [], onPath(sb));
+    const r = sb.run(args(sb, "--yes", "--ask-permissions"));
     expect(r.code).toBe(0);
-    expect(r.out).not.toContain(ASK);
-    expect(perms(sb)).toEqual(["skip_permissions: true"]);
+    expect(perms(sb)).toEqual(["skip_permissions: false"]);
+    expect(r.out).toContain(ON);
+    expect(r.out).not.toContain(OFF);
   });
 
   test("the flag is for install only", () => {
     const sb = box();
-    expect(sb.run(["doctor", "--skip-permissions"]).code).toBe(2);
+    expect(sb.run(["doctor", "--ask-permissions"]).code).toBe(2);
+  });
+
+  test("the README says it in the quick start, outside the table", () => {
+    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+    const quick = readme.slice(readme.indexOf("## Quick start"), readme.indexOf("## What it installs"));
+    const said = quick.split("\n").filter((l) => l.includes("without asking you") && !l.startsWith("|"));
+    expect(said.length).toBe(1);
+    expect(said[0]).toContain("--ask-permissions");
   });
 });
 
 describe("an ay config that exists", () => {
-  test("an upgrade keeps the answer, and a value you changed since", () => {
+  test("an upgrade keeps it, and a value you changed since", () => {
     const sb = box();
-    expect(sb.run(args(sb, "--yes", "--skip-permissions")).code).toBe(0);
+    expect(sb.run(args(sb, "--yes")).code).toBe(0);
     expect(sb.run(upgrade(sb, "--yes")).code).toBe(0);
     expect(perms(sb)).toEqual(["skip_permissions: true"]);
     const mine = sb.read(CONFIG).replace("skip_permissions: true", "skip_permissions: false");
@@ -152,13 +158,14 @@ describe("an ay config that exists", () => {
     expect(sb.run(upgrade(sb, "--yes")).out).not.toContain("now asks before");
   });
 
-  test("--skip-permissions does not change it and says what to do", () => {
+  test("--ask-permissions does not change it and says what to do", () => {
     const sb = box();
     expect(sb.run(args(sb, "--yes")).code).toBe(0);
-    const r = sb.run(args(sb, "--yes", "--skip-permissions"));
+    const r = sb.run(args(sb, "--yes", "--ask-permissions"));
     expect(r.code).toBe(0);
-    expect(perms(sb)).toEqual(["skip_permissions: false"]);
-    expect(r.out).toContain("only goes into a new ay config");
+    expect(perms(sb)).toEqual(["skip_permissions: true"]);
+    expect(r.out).toContain("only goes into a new ay config; set skip_permissions: false");
+    expect(r.out).not.toContain(ON);
   });
 });
 
@@ -166,7 +173,7 @@ describe("PATH at the end", () => {
   test("Enter on the PATH question adds the line, and the end says to open a new terminal", () => {
     const sb = box();
     const q = `Add ${sb.h(".local/bin")} to PATH in ${sb.h(".zshrc")}? [Y/n]`;
-    const r = onTty(sb, args(sb, "--no-login"), [ASK, q], ["", ""]);
+    const r = onTty(sb, args(sb, "--no-login"), [q], [""]);
     expect(r.code).toBe(0);
     expect(sb.read(".zshrc")).toContain('export PATH="$HOME/.local/bin:$PATH"');
     expect(r.out).toContain("open a new terminal and run `ay login`");
@@ -186,7 +193,7 @@ describe("PATH at the end", () => {
 
   test("no to the PATH question says the same", () => {
     const sb = box();
-    const r = onTty(sb, args(sb, "--no-login"), [ASK, "[Y/n]"], ["", "n"]);
+    const r = onTty(sb, args(sb, "--no-login"), ["[Y/n]"], ["n"]);
     expect(r.code).toBe(0);
     expect(sb.exists(".zshrc")).toBe(false);
     expect(r.out).toContain("full path until you add the line above");

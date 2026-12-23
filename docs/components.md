@@ -72,6 +72,6 @@ When `ay` is installed, the installer looks for `claude` on your `PATH` and in `
 
 ## Permissions
 
-When the installer first writes the ay config it asks `Let Claude Code run commands and edit files without asking you each time? [y/N]` and writes the answer as `skip_permissions: true` or `false`. With `--yes` or without a terminal the answer is no; `--skip-permissions` answers yes. To change it later, edit that line in `~/.config/ay/config.yaml`, or set the key on one profile.
+When the installer first writes the ay config it puts `skip_permissions: true` in it: `ay` starts Claude Code with `--dangerously-skip-permissions`, which runs commands and edits files without asking you. The run doesn't ask about this, it prints a line that says so. With `--ask-permissions` it writes `false`. To change it later, edit that line in `~/.config/ay/config.yaml`, or set the key on one profile.
 
 An ay config that exists already is never changed for this. From ay 0.10.0 on, a config without the key means Claude Code asks (it used to skip); the installer says so once, and `skip_permissions: true` brings the old behavior back.

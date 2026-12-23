@@ -121,8 +121,8 @@ usage: install.sh [install|uninstall|status|doctor] [options]
                          needs your own Google OAuth client, in
                          AY_ANTIGRAVITY_CLIENT_ID and AY_ANTIGRAVITY_CLIENT_SECRET
   --no-claude-code       do not offer to install or update Claude Code
-  --skip-permissions     let Claude Code run commands and edit files without asking;
-                         goes into a new ay config only (default: it asks)
+  --ask-permissions      make Claude Code ask before it runs commands or edits files;
+                         goes into a new ay config only (default: it does not ask)
   --new-management-key   make a new gateway management key when its file is missing
   --no-service           do not write or load LaunchAgents
   --adopt                take over an existing install not made by ay-shipyard
@@ -477,7 +477,7 @@ SHELL_FUNCTIONS=0
 NO_LOGIN=0
 LOGIN_PROVIDER=""
 NO_CLAUDE_CODE=0
-SKIP_PERMISSIONS=0
+ASK_PERMISSIONS=0
 NEW_MGMT_KEY=0
 NO_SERVICE=0
 ADOPT=0
@@ -534,7 +534,7 @@ parse_args() {
 		--login) need_arg "$1" $#; LOGIN_PROVIDER=$2; shift ;;
 		--login=*) LOGIN_PROVIDER=${1#*=} ;;
 		--no-claude-code) NO_CLAUDE_CODE=1 ;;
-		--skip-permissions) SKIP_PERMISSIONS=1 ;;
+		--ask-permissions) ASK_PERMISSIONS=1 ;;
 		--new-management-key) NEW_MGMT_KEY=1 ;;
 		--no-service) NO_SERVICE=1 ;;
 		--adopt) ADOPT=1 ;;
@@ -602,8 +602,8 @@ parse_args() {
 		printf 'error: --login and --no-login only apply to install\n' >&2
 		exit 2
 	fi
-	if [ "$CMD" != install ] && [ "$NO_CLAUDE_CODE$SKIP_PERMISSIONS$NEW_MGMT_KEY" != 000 ]; then
-		printf 'error: --no-claude-code, --skip-permissions and --new-management-key only apply to install\n' >&2
+	if [ "$CMD" != install ] && [ "$NO_CLAUDE_CODE$ASK_PERMISSIONS$NEW_MGMT_KEY" != 000 ]; then
+		printf 'error: --no-claude-code, --ask-permissions and --new-management-key only apply to install\n' >&2
 		exit 2
 	fi
 	return 0
@@ -2390,32 +2390,36 @@ EOF
 }
 
 # SKIP_PERMS: true, false, or empty for an ay config that does not have the key.
-# Asked once, when the config is first written; an existing one is never changed
+# A new config gets true, or false with --ask-permissions; an existing one is
+# never changed. PERMS_NEW: this run writes the config, so permissions_line says so
 SKIP_PERMS=""
+PERMS_NEW=0
 ay_permissions() {
 	local have
 	if [ ! -e "$AY_CONFIG" ]; then
-		SKIP_PERMS=false
-		if [ "$SKIP_PERMISSIONS" = 1 ]; then
-			SKIP_PERMS=true
-		elif [ "$DRY_RUN" = 1 ]; then
-			:
-		elif [ "$YES" != 1 ] && can_prompt; then
-			if ask_tty "Let Claude Code run commands and edit files without asking you each time?" n; then SKIP_PERMS=true; fi
-		else
-			say "Claude Code will ask before it runs commands or edits files; skip_permissions: true in $AY_CONFIG turns that off"
-		fi
+		PERMS_NEW=1
+		SKIP_PERMS=true
+		[ "$ASK_PERMISSIONS" = 0 ] || SKIP_PERMS=false
 		return 0
 	fi
 	have=$(awk '/^skip_permissions:/ { print $2; exit }' "$AY_CONFIG")
 	# what we wrote, so an edit of yours does not read as something new from us
 	SKIP_PERMS=$(state_get skip_permissions)
 	[ -n "$SKIP_PERMS" ] || SKIP_PERMS=$have
-	if [ "$SKIP_PERMISSIONS" = 1 ] && [ "$have" != true ]; then
-		say "--skip-permissions only goes into a new ay config; set skip_permissions: true in $AY_CONFIG yourself"
+	if [ "$ASK_PERMISSIONS" = 1 ] && [ "$have" = true ]; then
+		say "--ask-permissions only goes into a new ay config; set skip_permissions: false in $AY_CONFIG yourself"
 	elif [ -z "$have" ] && [ "$(state_get permissions_note)" != 1 ]; then
 		say "Claude Code now asks before it runs commands or edits files; to turn that off as before, add skip_permissions: true to $AY_CONFIG"
 		state_set permissions_note 1
+	fi
+}
+
+permissions_line() {
+	[ "$PERMS_NEW" = 1 ] || return 0
+	if [ "$SKIP_PERMS" = true ]; then
+		say "Claude Code will run commands and edit files without asking. To change that, set skip_permissions: false in ~/.config/ay/config.yaml"
+	else
+		say "Claude Code will ask before it runs commands or edits files. To change that, set skip_permissions: true in ~/.config/ay/config.yaml"
 	fi
 }
 
@@ -3851,6 +3855,7 @@ cmd_install() {
 	apply_path
 	STEP="done"
 	print_summary
+	permissions_line
 	offer_claude_code
 	offer_login
 }

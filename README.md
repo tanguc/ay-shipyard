@@ -20,12 +20,13 @@ curl -fsSL https://github.com/tanguc/ay-shipyard/releases/latest/download/instal
 
 The installer itself sends install statistics, which are stored with your IP address; add `-s -- --no-telemetry` after `bash` to turn that off. [Telemetry](#telemetry) lists every field.
 
-On the way it asks up to five questions:
+**`ay` starts Claude Code with its permission prompts off: it runs commands and edits files without asking you.** Add `-s -- --ask-permissions` after `bash` to keep the prompts, or change it later, see [Permissions](#permissions).
+
+On the way it asks up to four questions:
 
 | Question | Enter means |
 | --- | --- |
 | whether `sudo` may copy ay-bar into `/Applications`, only when you can't write there | no, it goes to `~/Applications` |
-| `Let Claude Code run commands and edit files without asking you each time?` | no, Claude Code asks you first |
 | whether to add `~/.local/bin` to your `PATH`, which `ay` needs to work by name | no, it prints the line to add |
 | `Install Claude Code now?`, or `Update` when yours is older than 2.1.354 | yes, with Anthropic's own installer |
 | `Sign in to an account now? [Y/n]` | yes, `ay login` asks for Claude, ChatGPT / Codex or GitHub Copilot, opens your browser and names the account from its email |
@@ -68,7 +69,7 @@ The installer never calls `sudo` unless you agree to it. It needs no Homebrew, n
 
 ## Permissions
 
-By default Claude Code asks before it runs a command or edits a file. If you answered yes to the question, or passed `--skip-permissions`, `ay` starts it with those prompts off. To change your mind, edit this line in `~/.config/ay/config.yaml`:
+On a new install `ay` starts Claude Code with `--dangerously-skip-permissions`, so it runs commands and edits files without asking. The installer says so at the end. To be asked, install with `--ask-permissions`, or edit this line in `~/.config/ay/config.yaml`:
 
 ```yaml
 skip_permissions: false

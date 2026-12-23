@@ -17,7 +17,7 @@ install.sh [install|uninstall|status|doctor] [options]
 | `--port N` | gateway port, default 8317, remembered for later runs |
 | `--prefix DIR` | binaries in `DIR/bin`, plugins in `DIR/share/ay-gateway/plugins`, default `~/.local`; remembered, and changing it needs an uninstall first |
 | `--logbook-receiver H` | `user@IP` of the logbook receiver; adds the logbook to the default components |
-| `--skip-permissions` | write `skip_permissions: true` into a new ay config, so Claude Code runs commands and edits files without asking (see [Permissions](components.md#permissions)) |
+| `--ask-permissions` | write `skip_permissions: false` into a new ay config, so Claude Code asks before it runs commands or edits files; without this flag it doesn't ask (see [Permissions](components.md#permissions)) |
 | `--new-management-key` | make a new management key when its file is gone (see [keys.md](keys.md)) |
 | `--dry-run` | print every action and change nothing: no download, no build, no file, no log, no launchctl call that changes state |
 | `--yes` | never prompt (no sign-in question either); installs or updates Claude Code when needed; confirms `--purge`; does not edit your shell rc file, leaves permission prompts on and never agrees to sudo |
