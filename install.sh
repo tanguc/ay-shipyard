@@ -83,14 +83,14 @@ aybar.min_macos=15.0
 
 # ay CLI
 ay.release=github
-ay.version=0.11.1
+ay.version=0.12.1
 ay.max_version=0.12
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
-ay.sha256.aarch64=5eff24d823d4404415286c1a73c58c482ddc72e5dc294c6951a7f924d91ffef1
-ay.sha256.amd64=12ea84aa21b8b9ca81834626f0a8e8fe656043195932d03e3b750544329f1e00
+ay.sha256.aarch64=2a9046f847ae37b03cd02cca50e47cbbec980e745f49c125c186890343325072
+ay.sha256.amd64=44acb4ea1b2080079e72be198dfd4ac69483aa101f49658d5ae2851e821f56ed
 ay.min_macos=12.0
 ay.claude_models.opus=claude-opus-5-6
 ay.claude_models.sonnet=claude-sonnet-5-6
@@ -1861,6 +1861,7 @@ GW_SOURCE=""
 GW_FETCH=0
 SKIP_COMPONENTS=""
 AYBAR_DEST=""
+AYBAR_STUCK=0
 # the AyBar.app of an earlier install, removed once ay-bar.app is in place
 AYBAR_OLD=""
 AYBAR_REOPEN=0
@@ -2135,6 +2136,7 @@ plan_ay() {
 
 # where ay-bar goes: next to where an earlier run put it, else /Applications when it
 # is writable or --use-sudo was given, else ~/Applications. It never asks for sudo.
+# One that is there and cannot be replaced stays (AYBAR_STUCK)
 aybar_dest() {
 	local d old dest=""
 	for d in "$APPS_DIR" "$USER_APPS_DIR"; do
@@ -2157,7 +2159,10 @@ aybar_dest() {
 	if [ -z "$dest" ] || [ "$dest" = "$APPS_DIR/ay-bar.app" ]; then
 		if [ -w "$APPS_DIR" ] || [ "$USE_SUDO" = 1 ]; then
 			dest="$APPS_DIR/ay-bar.app"
-		elif [ -z "$dest" ]; then
+		elif [ -n "$dest" ] && { [ -e "$dest" ] || [ -n "$AYBAR_OLD" ]; }; then
+			AYBAR_STUCK=1
+			AYBAR_OLD=""
+		else
 			notice "$APPS_DIR is not writable by you; ay-bar goes to $USER_APPS_DIR instead (--use-sudo installs it in $APPS_DIR)"
 			dest="$USER_APPS_DIR/ay-bar.app"
 			if [ -e "$APPS_DIR/ay-bar.app" ]; then
@@ -2192,6 +2197,14 @@ plan_aybar() {
 	else
 		aybar_dest
 		plan_release aybar "$AYBAR_DEST" || return 0
+	fi
+	if [ "$AYBAR_STUCK" = 1 ]; then
+		# a Mac where you are not an administrator: everything else still updates
+		if [ "$FETCH_aybar" = 1 ]; then
+			notice "ay-bar in $APPS_DIR stays as it is: you cannot write there"
+			SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
+		fi
+		return 0
 	fi
 	check_target "$AYBAR_DEST" "ay-bar.app"
 }
@@ -2835,10 +2848,16 @@ known_ay_render() {
 	return 1
 }
 
-# the sign-ins carry the names of the models; last, when nothing rolls back any more.
-# Always, a sign-in from ay before 0.11.1 hides the plain names Claude Code asks for
+# the sign-ins carry the names of the models. On every update, because a sign-in from
+# ay before 0.11.1 hides the plain names Claude Code asks for
+ALIASES_DONE=0
 refresh_aliases() {
-	[ -x "$BIN_DIR/ay" ] && has_logins || return 0
+	[ "$ALIASES_DONE" = 0 ] && [ -x "$BIN_DIR/ay" ] && has_logins || return 0
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "run $BIN_DIR/ay fix-aliases"
+		return 0
+	fi
+	ALIASES_DONE=1
 	log_line "ay fix-aliases"
 	AY_CONFIG="$AY_CONFIG" "$BIN_DIR/ay" fix-aliases >>"$LOG_FILE" 2>&1 </dev/null ||
 		warn "the accounts do not have the new model names yet; run: ay fix-aliases"
@@ -3626,13 +3645,10 @@ apply_ay_links() {
 	if [ "$rc" != 0 ]; then
 		warn "ay links exited $rc; the ay-* commands may be missing, run ay links to try again"
 	fi
-	# ay up to 0.10 had ay-<name> for a Claude account
+	# commands an older ay made under another name
 	while IFS= read -r f; do
-		[ -n "$f" ] && [ ! -L "$f" ] && [ -L "$BIN_DIR/ay-claude-${f##*/ay-}" ] || continue
-		notice "${f##*/} is now ay-claude-${f##*/ay-}"
-	done <<LINKS
-$before
-LINKS
+		notice "$f"
+	done < <(printf '%s\n' "$out" | sed -n 's/^removed \(ay-[^ ]*\) (now \(ay-[^ ]*\))$/\1 is now \2/p')
 	while IFS= read -r f; do
 		[ -n "$f" ] || continue
 		inv_get "$f" >/dev/null && continue
@@ -4444,7 +4460,11 @@ cmd_install() {
 		gateway) apply_gateway ;;
 		bulkhead) apply_bulkhead ;;
 		logbook) apply_logbook ;;
-		ay) apply_ay ;;
+		ay)
+			apply_ay
+			# before ay-bar, which may stop the run
+			refresh_aliases
+			;;
 		aybar) apply_aybar ;;
 		esac
 		if [ "$DRY_RUN" != 1 ]; then
@@ -4503,6 +4523,7 @@ component_items() {
 			esac
 		elif [ "$old" != "$new" ]; then
 			did="updated from $old to $new"
+			[ "$c" != ay ] || notice "Claude Code windows that are open keep the old version until you close them and start ay again"
 		else
 			did="up to date ($new)"
 		fi
@@ -4927,7 +4948,8 @@ EOF2
 	fi
 	if [ "$PURGE" = 1 ] && [ "$had_ay" = 1 ]; then
 		# what ay notes about its own failures and the reports it sent
-		rm -f "$HOME/Library/Caches/ay/claude-version.json" "$HOME/Library/Caches/ay/errors.jsonl" "$AY_CONFIG_DIR/report-state.json"
+		rm -f "$HOME/Library/Caches/ay/claude-version.json" "$HOME/Library/Caches/ay/errors.jsonl" \
+			"$HOME/Library/Caches/ay/install.sh" "$HOME/Library/Caches/ay/newest.json" "$AY_CONFIG_DIR/report-state.json"
 		rmdir "$HOME/Library/Caches/ay" 2>/dev/null || true
 		if [ -d "$HOME/Library/Caches/ay" ]; then keep_note "$HOME/Library/Caches/ay (holds files that are not from ay)"; fi
 	fi

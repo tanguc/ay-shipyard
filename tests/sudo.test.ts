@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { diffSnapshots, makeSources, Releases, Sandbox, writeManifest } from "./helpers";
 
@@ -62,6 +62,27 @@ describe("sudo", () => {
     expect(calls[1]).toContain(`${sb.apps}/ay-bar.app`);
     for (const c of calls) expect(c).not.toContain(sb.home);
     expect(existsSync(join(sb.apps, "ay-bar.app/Contents/Info.plist"))).toBe(true);
+  });
+
+  // a company Mac: not an administrator, with an ay-bar somebody else put there
+  test("an ay-bar in an /Applications you cannot write stays, and the rest is installed", () => {
+    const sb = box();
+    chmodSync(sb.apps, 0o555);
+    const env = { STUB_SUDO_RUN: "1", STUB_SUDO_WRITABLE: sb.apps };
+    const args = aybar(sb);
+    expect(sb.run([...args, "--use-sudo"], env).code).toBe(0);
+    const plist = join(sb.apps, "ay-bar.app/Contents/Info.plist");
+    const was = readFileSync(plist, "utf8");
+    sb.clearCalls();
+    const r = sb.run(args.map((a) => (a === "aybar" ? "gateway,bulkhead,aybar" : a)).concat("--port", String(sb.port)), env);
+    if (r.code !== 0) console.error(r.all);
+    expect(r.code).toBe(0);
+    expect(r.all).toContain("stays as it is: you cannot write there");
+    expect(r.all).not.toContain("will not touch");
+    expect(sb.callsOf("sudo")).toEqual([]);
+    expect(readFileSync(plist, "utf8")).toBe(was);
+    expect(sb.exists("Applications/ay-bar.app")).toBe(false);
+    expect(sb.run(["status"]).out).toMatch(/components:.*bulkhead/);
   });
 
   test("uninstall of a sudo-installed app needs --use-sudo, and then uses sudo for that one removal", () => {
