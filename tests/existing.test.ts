@@ -72,7 +72,7 @@ describe("foreign installs", () => {
     expect(u.code).toBe(0);
     expect(u.out).toContain("restored the original");
     const after = sb.snapshot();
-    const diff = diffSnapshots(before, after).filter((d) => !d.startsWith(".config"));
+    const diff = diffSnapshots(before, after).filter((d) => !d.startsWith(".config") && !d.startsWith(".local/share"));
     expect(diff).toEqual([]);
     expect(sha256(sb.h(".local/bin/ay-gateway"))).toBe(orig);
   });

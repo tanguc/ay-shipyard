@@ -89,8 +89,7 @@ describe("fresh install", () => {
     expect(cfg).toContain("allow-remote: false");
     expect(await mgmt(sb, k)).toBe(200);
     expect(await mgmt(sb, "wrong")).toBe(401);
-    expect(r.out).toContain(`stored in ${sb.h(KEYFILE)}`);
-    expect(r.out).toContain("/mcp");
+    expect(r.out).toContain(KEYFILE);
   });
 
   test("the config holds the plain key until the gateway has started (--no-service)", () => {
@@ -244,11 +243,34 @@ describe("upgrade and rerun", () => {
     expect(first.code).toBe(0);
     expect(first.out).toContain("has a management key but");
     expect(first.out).toContain("AY_GATEWAY_MANAGEMENT_KEY");
+    expect(first.out).toContain("--new-management-key");
     expect(sb.exists(KEYFILE)).toBe(false);
     expect(sb.read(".config/ay-gateway/config.yaml")).toContain(`secret-key: "${hash}"`);
     const again = sb.run(inst(sb, manifest(sb, { v3: true }), ...STACK));
     expect(again.out).not.toContain("has a management key but");
     expect(sb.exists(KEYFILE)).toBe(false);
+  });
+
+  test("--new-management-key replaces a key whose file is gone, everywhere", async () => {
+    const sb = box();
+    expect(sb.run(inst(sb, manifest(sb), ...STACK)).code).toBe(0);
+    const old = key(sb);
+    const cfg = sb.read(".config/ay-gateway/config.yaml");
+    rmFile(sb.h(KEYFILE));
+    const r = sb.run(inst(sb, manifest(sb), "--new-management-key", ...STACK));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("the gateway got a new key");
+    expect(key(sb)).toMatch(/^[0-9a-f]{64}$/);
+    expect(key(sb)).not.toBe(old);
+    expect(r.all).not.toContain(key(sb));
+    expect(creds(sb)).toEqual({ "gateway-management-key": key(sb) });
+    expect(await mgmt(sb, key(sb))).toBe(200);
+    expect(await mgmt(sb, old)).toBe(401);
+    const noKey = (t: string) => t.replace(/secret-key: .*/, "");
+    expect(noKey(sb.read(".config/ay-gateway/config.yaml"))).toBe(noKey(cfg));
+    // a config with a new hash in it is still ours: nothing to merge, nothing to do
+    const again = sb.run(inst(sb, manifest(sb), ...STACK));
+    expect(again.out).toContain("nothing to do");
   });
 
   test("a key file you rotated by hand is left alone", () => {
@@ -358,14 +380,40 @@ describe("uninstall", () => {
     expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
   });
 
-  test("without --purge the key file and the AyBar entry go, the config stays", () => {
+  test("without --purge the key file stays with the config and a reinstall uses both", async () => {
     const sb = box();
     expect(sb.run(inst(sb, manifest(sb), ...STACK)).code).toBe(0);
     expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
-    expect(sb.exists(KEYFILE)).toBe(false);
+    const k = key(sb);
     expect(sb.exists(CREDS)).toBe(false);
     expect(sb.exists(".aybar")).toBe(false);
     expect(sb.exists(".config/ay-gateway/config.yaml")).toBe(true);
+    const r = sb.run(inst(sb, manifest(sb), ...STACK));
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain("has a management key but");
+    expect(key(sb)).toBe(k);
+    expect(await mgmt(sb, k)).toBe(200);
+    expect(creds(sb)).toEqual({ "gateway-management-key": k });
+  });
+
+  test("a reinstall over a config whose key file an older uninstall deleted makes a new key", async () => {
+    const sb = box();
+    expect(sb.run(inst(sb, manifest(sb), ...STACK)).code).toBe(0);
+    // an edit of yours in the config survives the new key
+    const cfgPath = sb.h(".config/ay-gateway/config.yaml");
+    writeFileSync(cfgPath, sb.read(".config/ay-gateway/config.yaml") + "# mine\n");
+    expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
+    // up to 0.7 the key file went and nothing remembered what stayed
+    rmFile(sb.h(KEYFILE));
+    rmFile(sb.h(".local/share/ay-shipyard/kept.tsv"));
+    const r = sb.run(inst(sb, manifest(sb), ...STACK));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("the gateway got a new key");
+    expect(await mgmt(sb, key(sb))).toBe(200);
+    expect(creds(sb)).toEqual({ "gateway-management-key": key(sb) });
+    expect(sb.read(".config/ay-gateway/config.yaml")).toContain("# mine");
+    expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);
+    expect(sb.exists(KEYFILE)).toBe(false);
   });
 
   test("removes only its own entry from credentials that existed before", () => {
@@ -392,12 +440,12 @@ describe("uninstall", () => {
     expect(r.out).toContain("was changed since install");
   });
 
-  test("a rotated key file is still removed", () => {
+  test("a rotated key file is still removed by --purge", () => {
     const sb = box();
     expect(sb.run(inst(sb, manifest(sb), ...STACK)).code).toBe(0);
     writeFileSync(sb.h(KEYFILE), "rotated-by-hand-0123456789abcdef");
     chmodSync(sb.h(KEYFILE), 0o600);
-    expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
+    expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);
     expect(sb.exists(KEYFILE)).toBe(false);
   });
 });

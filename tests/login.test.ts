@@ -204,7 +204,8 @@ describe("sign in at the end of the install", () => {
     const r = onTty(sb, args(sb, "--modify-rc"), [], []);
     expect(r.code).toBe(0);
     expect(r.out).not.toContain(ASK);
-    expect(r.out).not.toContain("Next:");
+    expect(r.out).not.toContain("ay login");
+    expect(r.out).toContain("-claude-login");
     expect(r.out).not.toContain("shell-init");
     expect(sb.exists(".zshrc")).toBe(false);
   });
@@ -448,7 +449,7 @@ describe("README", () => {
     expect(readme).toContain("After sign-in, run: ay");
     expect(readFileSync(INSTALL, "utf8")).toContain("After sign-in, run: ay");
     expect(readme).toContain("Sign in to an account now? [Y/n]");
-    expect(readFileSync(INSTALL, "utf8")).toContain("Sign in to an account now? [Y/n]");
+    expect(readFileSync(INSTALL, "utf8")).toContain('ask_tty "Sign in to an account now?" y');
   });
 
   test("no em-dashes", () => {

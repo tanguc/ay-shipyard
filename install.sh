@@ -74,17 +74,17 @@ aybar.min_macos=15.0
 
 # ay CLI
 ay.release=github
-ay.version=0.9.0
+ay.version=0.10.0
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
 ay.api=https://api.github.com/repos/tanguc/ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
-ay.sha256.aarch64=152ce1868397b46a213ccdfaa1fa32cf5f5f9b4e57ec346813d71e8570808301
-ay.sha256.amd64=53a974c0d8ac39ea7b038256b510918dff5fa1cb2decf4c67b072fd3b33d032c
+ay.sha256.aarch64=18f3d2785fe94187a8c892bcc75d50cbd91ef76df256befecd836bf5f475dd88
+ay.sha256.amd64=f06b8dd1586e523d7a8ae4688abda6a20bf91770d38c649f7f8db2e393433fd6
 ay.min_macos=12.0
-ay.claude_models.opus=claude-opus-5-5
-ay.claude_models.sonnet=claude-sonnet-5-5
+ay.claude_models.opus=claude-opus-5-6
+ay.claude_models.sonnet=claude-sonnet-5-6
 ay.claude_models.haiku=claude-haiku-5-5
 AY_SHIPYARD_MANIFEST
 }
@@ -94,7 +94,8 @@ usage() {
 usage: install.sh [install|uninstall|status|doctor] [options]
 
   --components LIST      gateway,bulkhead,logbook,aybar,ay (default: every component
-                         with a release; with --src-dir also gateway,bulkhead,ay)
+                         with a release except logbook, which stays when it is
+                         installed already; with --src-dir also gateway,bulkhead,ay)
   --source release|build release: components with a release are downloaded, the rest
                          built from checkouts. build: everything built from checkouts
   --src-dir DIR          parent of local checkouts (DIR/ay-gateway, DIR/ay-bulkhead, ...)
@@ -105,8 +106,8 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --manifest FILE        component manifest to use instead of the built-in one
   --port N               gateway port (default 8317)
   --prefix DIR           binaries in DIR/bin, plugins in DIR/share (default ~/.local)
-  --logbook-receiver H   user@IP of the ay-logbook receiver; without it logbook is
-                         installed but not configured
+  --logbook-receiver H   user@IP of the ay-logbook receiver; adds logbook to the
+                         default components and configures it
   --dry-run              print every action, change nothing
   --yes                  non-interactive; answers yes to confirmations, never to sudo
   --modify-rc            add the PATH block to the shell rc file without asking
@@ -116,6 +117,9 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --login PROVIDER       at the end run ay login --provider PROVIDER without asking
                          (claude, codex, copilot or antigravity; opens the browser)
   --no-claude-code       do not offer to install or update Claude Code
+  --skip-permissions     let Claude Code run commands and edit files without asking;
+                         goes into a new ay config only (default: it asks)
+  --new-management-key   make a new gateway management key when its file is missing
   --no-service           do not write or load LaunchAgents
   --adopt                take over an existing install not made by ay-shipyard
                          (backs it up first; uninstall restores it)
@@ -305,6 +309,22 @@ ask_yes_no() {
 	return 1
 }
 
+# a terminal to ask on; prompts go there, never to the piped script on stdin
+can_prompt() {
+	[ -t 1 ] && { : </dev/tty; } 2>/dev/null
+}
+
+# ask_tty QUESTION y|n: what Enter means is the second argument; no terminal is a no
+ask_tty() {
+	local answer="" hint="[y/N]"
+	can_prompt || return 1
+	[ "$2" = y ] && hint="[Y/n]"
+	printf '%s %s ' "$1" "$hint" >/dev/tty
+	IFS= read -r answer </dev/tty || return 1
+	case "${answer:-$2}" in y | Y | yes | YES | Yes) return 0 ;; esac
+	return 1
+}
+
 # --- component manifest -----------------------------------------------------
 
 MANIFEST_TEXT=""
@@ -382,6 +402,36 @@ inv_flush_pending() {
 	INV_PENDING=""
 }
 
+# kept.tsv: what an uninstall without --purge left behind of the things ay-shipyard
+# made, as inventory lines. The next install, or uninstall --purge, takes them back,
+# so they do not look like they were there before ay-shipyard
+kept_add() {
+	[ "$DRY_RUN" = 1 ] && return 0
+	printf '%s\n' "$1" >>"$KEPT_FILE" && chmod 600 "$KEPT_FILE"
+}
+
+# inode and birth time: a directory deleted and made again by someone else differs
+dir_id() {
+	stat -f '%i:%B' "$1" 2>/dev/null || true
+}
+
+restore_kept() {
+	local kind path sha origin backup comp class extra
+	[ -f "$KEPT_FILE" ] || return 0
+	while IFS=$'\t' read -r kind path sha origin backup comp class extra; do
+		[ -n "$path" ] && [ -e "$path" ] || continue
+		inv_get "$path" >/dev/null && continue
+		if [ "$kind" = dir ]; then
+			[ ! -L "$path" ] && [ "$(dir_id "$path")" = "$sha" ] || continue
+			sha=-
+		elif [ "$class" = config ] && ! our_header "$path" && [ "$(sha256_of "$path")" != "$sha" ]; then
+			continue
+		fi
+		inv_put "$kind" "$path" "$sha" "$origin" "$backup" "$comp" "$class" "$extra"
+	done <"$KEPT_FILE"
+	rm -f "$KEPT_FILE"
+}
+
 state_get() {
 	[ -f "$STATE_FILE" ] || return 0
 	awk -v k="$1" 'index($0, "=") > 0 { key = substr($0, 1, index($0, "=") - 1); if (key == k) v = substr($0, index($0, "=") + 1) } END { print v }' "$STATE_FILE"
@@ -423,6 +473,8 @@ SHELL_FUNCTIONS=0
 NO_LOGIN=0
 LOGIN_PROVIDER=""
 NO_CLAUDE_CODE=0
+SKIP_PERMISSIONS=0
+NEW_MGMT_KEY=0
 NO_SERVICE=0
 ADOPT=0
 FORCE=0
@@ -478,6 +530,8 @@ parse_args() {
 		--login) need_arg "$1" $#; LOGIN_PROVIDER=$2; shift ;;
 		--login=*) LOGIN_PROVIDER=${1#*=} ;;
 		--no-claude-code) NO_CLAUDE_CODE=1 ;;
+		--skip-permissions) SKIP_PERMISSIONS=1 ;;
+		--new-management-key) NEW_MGMT_KEY=1 ;;
 		--no-service) NO_SERVICE=1 ;;
 		--adopt) ADOPT=1 ;;
 		--force) FORCE=1 ;;
@@ -544,8 +598,8 @@ parse_args() {
 		printf 'error: --login and --no-login only apply to install\n' >&2
 		exit 2
 	fi
-	if [ "$NO_CLAUDE_CODE" = 1 ] && [ "$CMD" != install ]; then
-		printf 'error: --no-claude-code only applies to install\n' >&2
+	if [ "$CMD" != install ] && [ "$NO_CLAUDE_CODE$SKIP_PERMISSIONS$NEW_MGMT_KEY" != 000 ]; then
+		printf 'error: --no-claude-code, --skip-permissions and --new-management-key only apply to install\n' >&2
 		exit 2
 	fi
 	return 0
@@ -565,14 +619,18 @@ has_release() {
 }
 
 # release mode: every component with a release, plus the checkout defaults when
-# --src-dir is given; build mode: the checkout defaults
+# --src-dir is given; build mode: the checkout defaults. logbook only joins with a
+# receiver to ship to, or when it is installed already and has to keep up
 default_components() {
 	local c out=""
 	if [ "$SOURCE" = build ]; then
-		printf '%s' "$BUILD_DEFAULT"
+		printf '%s' "$BUILD_DEFAULT${LOGBOOK_RECEIVER:+,logbook}"
 		return 0
 	fi
 	for c in gateway bulkhead logbook ay aybar; do
+		if [ "$c" = logbook ] && [ -z "$LOGBOOK_RECEIVER" ] && ! contains_word "$(state_get components)" logbook; then
+			continue
+		fi
 		if has_release "$c" || { [ -n "$SRC_DIR" ] && contains_word "$BUILD_DEFAULT" "$c"; }; then
 			out="${out:+$out,}$c"
 		fi
@@ -655,6 +713,7 @@ init_paths() {
 	INVENTORY="$STATE_DIR/manifest.tsv"
 	STATE_FILE="$STATE_DIR/state"
 	BACKUP_DIR="$STATE_DIR/backups"
+	KEPT_FILE="$STATE_DIR/kept.tsv"
 	LOG_DIR="$HOME/Library/Logs/ay-shipyard"
 	LOG_FILE="$LOG_DIR/install.log"
 
@@ -2257,8 +2316,8 @@ AY_GATEWAY_NAME=main
 # management key: MGMT_VALUE is what the rendered config holds for secret-key
 # (the plain key we generate, or whatever an existing config already has)
 MGMT_VALUE=""
+MGMT_RESET=0
 MGMT_NEW=0
-MGMT_FILE_NEW=0
 
 # the gateway config is ours to rewrite: absent, or written by us and not edited since
 gw_config_ours_unedited() {
@@ -2278,11 +2337,23 @@ mgmt_key_from_file() {
 }
 
 mgmt_identity() {
-	MGMT_VALUE="" MGMT_NEW=0
+	MGMT_VALUE="" MGMT_NEW=0 MGMT_RESET=0
 	if [ -f "$GW_CONFIG" ]; then
 		MGMT_VALUE=$(yaml_key_value "$GW_CONFIG" secret-key)
 	fi
-	[ -z "$MGMT_VALUE" ] || return 0
+	if [ -n "$MGMT_VALUE" ]; then
+		[ ! -e "$MGMT_KEY_FILE" ] || return 0
+		[ "$NEW_MGMT_KEY" = 1 ] || our_header "$GW_CONFIG" || return 0
+		case "$MGMT_VALUE" in
+		\$2*)
+			# only the hash is left. On a config kept by an uninstall nothing uses
+			# the old key any more; on a running install the user has to say so
+			if [ "$GW_WAS_INSTALLED" != 1 ] || [ "$NEW_MGMT_KEY" = 1 ]; then MGMT_RESET=1; fi
+			;;
+		*) MGMT_NEW=1 ;; # still the plain key: the gateway never started with it
+		esac
+		return 0
+	fi
 	# a config of ours with no key yet gets one; any other config is left as it is
 	gw_config_ours_unedited || return 0
 	if [ -e "$MGMT_KEY_FILE" ]; then
@@ -2378,6 +2449,36 @@ EOF
 	fi
 }
 
+# SKIP_PERMS: true, false, or empty for an ay config that does not have the key.
+# Asked once, when the config is first written; an existing one is never changed
+SKIP_PERMS=""
+ay_permissions() {
+	local have
+	if [ ! -e "$AY_CONFIG" ]; then
+		SKIP_PERMS=false
+		if [ "$SKIP_PERMISSIONS" = 1 ]; then
+			SKIP_PERMS=true
+		elif [ "$DRY_RUN" = 1 ]; then
+			:
+		elif [ "$YES" != 1 ] && can_prompt; then
+			if ask_tty "Let Claude Code run commands and edit files without asking you each time?" n; then SKIP_PERMS=true; fi
+		else
+			say "Claude Code will ask before it runs commands or edits files; skip_permissions: true in $AY_CONFIG turns that off"
+		fi
+		return 0
+	fi
+	have=$(awk '/^skip_permissions:/ { print $2; exit }' "$AY_CONFIG")
+	# what we wrote, so an edit of yours does not read as something new from us
+	SKIP_PERMS=$(state_get skip_permissions)
+	[ -n "$SKIP_PERMS" ] || SKIP_PERMS=$have
+	if [ "$SKIP_PERMISSIONS" = 1 ] && [ "$have" != true ]; then
+		say "--skip-permissions only goes into a new ay config; set skip_permissions: true in $AY_CONFIG yourself"
+	elif [ -z "$have" ] && [ "$(state_get permissions_note)" != 1 ]; then
+		say "Claude Code now asks before it runs commands or edits files; to turn that off as before, add skip_permissions: true to $AY_CONFIG"
+		state_set permissions_note 1
+	fi
+}
+
 render_ay_config() {
 	local keyref=$MGMT_KEY_FILE
 	case "$keyref" in "$HOME"/*) keyref="~${keyref#"$HOME"}" ;; esac
@@ -2385,7 +2486,8 @@ render_ay_config() {
 # written by ay-shipyard; see DESIGN.md in the ay repo for every key
 version: 1
 shell_prefix: cc-
-
+${SKIP_PERMS:+skip_permissions: $SKIP_PERMS
+}
 claude_models:
   opus: $(mf_get ay.claude_models.opus)
   sonnet: $(mf_get ay.claude_models.sonnet)
@@ -2520,11 +2622,19 @@ ay_config_core_sha() {
 
 # field 8 of a config entry: the hash of what we rendered and, for the ay config,
 # the hash of its core (ay_config_core), which tells later runs what ay login changed
+render_id() {
+	if [ "$2" = "$GW_CONFIG" ]; then
+		sed 's/^\(  secret-key:\).*/\1/' "$1" | shasum -a 256 | awk '{ print $1 }'
+	else
+		sha256_of "$1"
+	fi
+}
+
 config_extra() {
 	if [ "$2" = "$AY_CONFIG" ]; then
 		printf 'rendered=%s core=%s' "$(sha256_of "$1")" "$(ay_config_core_sha "$1")"
 	else
-		printf 'rendered=%s' "$(sha256_of "$1")"
+		printf 'rendered=%s' "$(render_id "$1" "$2")"
 	fi
 }
 
@@ -2539,8 +2649,9 @@ ay_login_edit_only() {
 
 # put_config RENDERED DST COMP: never overwrites a file the user changed
 put_config() {
-	local rendered=$1 dst=$2 comp=$3 entry rec cur new origin last extra lastcore curcore
+	local rendered=$1 dst=$2 comp=$3 entry rec cur new newid origin last extra lastcore curcore
 	new=$(sha256_of "$rendered")
+	newid=$(render_id "$rendered" "$dst")
 	extra=$(config_extra "$rendered" "$dst")
 	if [ ! -e "$dst" ]; then
 		put_file "$rendered" "$dst" 600 "$comp" config "$extra" || true
@@ -2574,7 +2685,8 @@ put_config() {
 				return 1
 			fi
 		fi
-		if [ "$last" = "$new" ]; then
+		# installs up to 0.7 recorded the hash with the management key in it
+		if [ "$last" = "$new" ] || { [ "$last" = "$newid" ] && [ "$MGMT_NEW" = 0 ]; }; then
 			# nothing new from us; whatever differs is the user's or the gateway's
 			return 1
 		fi
@@ -2730,12 +2842,58 @@ apply_gateway() {
 		say "ay-gateway $GW_TARGET_VERSION is already installed"
 	fi
 	ensure_dir "$AUTH_DIR" 700 gateway auth
-	ensure_dir "$GW_LOG_DIR" 755 gateway log
+	# the gateway writes its logs 0644
+	ensure_dir "$GW_LOG_DIR" 700 gateway log
+	if [ "$DRY_RUN" != 1 ] && [ "$(inv_field "$GW_LOG_DIR" 4 || true)" = created ]; then
+		chmod 700 "$GW_LOG_DIR"
+	fi
 	state_set gateway.version "$GW_TARGET_VERSION"
 	state_set gateway.base_version "$GW_BASE_VERSION"
 	state_set gateway.source "$GW_SOURCE"
 	state_set port "$PORT"
 	state_set prefix "$PREFIX"
+}
+
+# a new key in the key file and in the gateway config, which keeps everything else
+# (accounts' pins, edits); the gateway hashes it at its next start
+reset_management_key() {
+	local rendered="$TMP_ROOT/management-key" tmp="$GW_CONFIG_DIR/.config.yaml.ay-shipyard.$$" clean=0 rb=$ROLLBACK
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "make a new management key: $MGMT_KEY_FILE and management.secret-key in $GW_CONFIG"
+		return 0
+	fi
+	[ "$(inv_field "$GW_CONFIG" 3 || true)" != "$(sha256_of "$GW_CONFIG")" ] || clean=1
+	# AyBar's copy of the lost key, when the installer put it there
+	case "$(state_get aybar_key)" in created-*)
+		remove_aybar_key
+		state_set aybar_key ""
+		if [ -f "$TMP_ROOT/state.before" ]; then sed -i '' '/^aybar_key=/d' "$TMP_ROOT/state.before"; fi
+		;;
+	esac
+	(umask 077 && openssl rand -hex 32 | tr -d '\n' >"$rendered") || die "openssl rand failed"
+	add_cleanup "$tmp"
+	(umask 077 && AY_SHIPYARD_KEY=$(cat "$rendered") awk '
+		/^[^ \t#]/ { in_m = ($0 ~ /^management:/) }
+		in_m && !done && /^[ \t]+secret-key:/ {
+			sub(/secret-key:.*/, ""); print $0 "secret-key: \"" ENVIRON["AY_SHIPYARD_KEY"] "\""; done = 1; next
+		}
+		{ print }
+		END { exit !done }' "$GW_CONFIG" >"$tmp") || die "cannot find management.secret-key in $GW_CONFIG"
+	put_file "$rendered" "$MGMT_KEY_FILE" 600 gateway secret || true
+	# a rollback leaves the config, so it has to leave the key that goes with it
+	ROLLBACK=$rb
+	if [ -L "$GW_CONFIG" ]; then
+		cat "$tmp" >"$GW_CONFIG" && rm -f "$tmp"
+	else
+		mv -f "$tmp" "$GW_CONFIG"
+	fi || die "cannot write $GW_CONFIG"
+	if [ "$clean" = 1 ]; then
+		inv_put file "$GW_CONFIG" "$(sha256_of "$GW_CONFIG")" "$(inv_field "$GW_CONFIG" 4)" "$(inv_field "$GW_CONFIG" 5)" \
+			gateway config "$(inv_field "$GW_CONFIG" 8)"
+	fi
+	GW_CHANGED=1
+	CHANGES=$((CHANGES + 1))
+	say "the old management key's file was gone, so the gateway got a new key"
 }
 
 apply_gateway_config() {
@@ -2751,7 +2909,6 @@ apply_gateway_config() {
 			rendered="$TMP_ROOT/management-key"
 			(umask 077 && printf '%s' "$MGMT_VALUE" >"$rendered") || die "cannot write the management key"
 			put_file "$rendered" "$MGMT_KEY_FILE" 600 gateway secret || true
-			MGMT_FILE_NEW=1
 		fi
 	fi
 	rendered="$TMP_ROOT/config.yaml"
@@ -2759,6 +2916,7 @@ apply_gateway_config() {
 	if put_config "$rendered" "$GW_CONFIG" gateway; then
 		GW_CHANGED=1
 	fi
+	[ "$MGMT_RESET" = 0 ] || reset_management_key
 	# an adopted or kept config may carry another key than the one we rendered
 	if [ -f "$GW_CONFIG" ]; then
 		local k
@@ -2780,7 +2938,7 @@ mgmt_note() {
 	[ "$(state_get mgmt_note)" = 1 ] && return 0
 	have=$(yaml_key_value "$GW_CONFIG" secret-key)
 	if [ -n "$have" ]; then
-		say "the gateway has a management key but $MGMT_KEY_FILE does not exist; ay and AyBar need the plain key: write it there (one line, mode 0600) or set AY_GATEWAY_MANAGEMENT_KEY"
+		say "the gateway has a management key but $MGMT_KEY_FILE does not exist, so ay login and AyBar cannot change the gateway. Rerun with --new-management-key to make a new one, or write the plain key there (one line, mode 0600) or into AY_GATEWAY_MANAGEMENT_KEY"
 	else
 		say "$GW_CONFIG was kept as it is and has no management.secret-key; to let ay and AyBar change the gateway, set a key there and write the same plain key to $MGMT_KEY_FILE (one line, mode 0600)"
 	fi
@@ -2805,7 +2963,7 @@ rebaseline_gateway_config() {
 	# the next run renders the hash the gateway wrote; record that render as ours
 	MGMT_VALUE=$(yaml_key_value "$GW_CONFIG" secret-key)
 	render_gateway_config >"$TMP_ROOT/config.rerender"
-	inv_put file "$GW_CONFIG" "$cur" created - gateway config "gateway-managed,$(printf '%s' "$line" | cut -f8 | sed 's/^gateway-managed,//; s/rendered=[0-9a-f]*/rendered='"$(sha256_of "$TMP_ROOT/config.rerender")"'/')"
+	inv_put file "$GW_CONFIG" "$cur" created - gateway config "gateway-managed,$(printf '%s' "$line" | cut -f8 | sed 's/^gateway-managed,//; s/rendered=[0-9a-f]*/rendered='"$(render_id "$TMP_ROOT/config.rerender" "$GW_CONFIG")"'/')"
 	log_line "the gateway rewrote $GW_CONFIG at start; recorded its version"
 }
 
@@ -2835,6 +2993,7 @@ apply_gateway_service() {
 	[ "$GW_CHANGED" = 1 ] || return 0
 	step "health check"
 	if health_check "$CLIENT_KEY"; then
+		[ "$DRY_RUN" != 1 ] || return 0
 		say "gateway answers on http://127.0.0.1:$PORT"
 		rebaseline_gateway_config
 		return 0
@@ -2942,9 +3101,11 @@ apply_ay() {
 		fi
 		record_component ay
 	fi
+	ay_permissions
 	rendered="$TMP_ROOT/ay-config.yaml"
 	render_ay_config >"$rendered"
 	put_config "$rendered" "$AY_CONFIG" ay || true
+	[ -z "$SKIP_PERMS" ] || state_set skip_permissions "$SKIP_PERMS"
 	apply_ay_links
 }
 
@@ -3041,6 +3202,8 @@ apply_aybar() {
 		say "AyBar $TARGET_aybar is already installed in $AYBAR_DEST"
 	elif put_file "$AYBAR_STAGED" "$AYBAR_DEST" 755 aybar app; then
 		AYBAR_INSTALLED=1
+		# made before AyBar's first start does it, so purge knows it is not yours
+		[ -L "$AYBAR_DIR" ] || ensure_dir "$AYBAR_DIR" 700 aybar creds
 	fi
 	if [ "$MODE_aybar" = build ]; then
 		TARGET_aybar=$(plutil -extract CFBundleShortVersionString raw -o - "$AYBAR_DEST/Contents/Info.plist" 2>/dev/null || echo unknown)
@@ -3119,6 +3282,33 @@ apply_aybar_key() {
 }
 
 # take back what apply_aybar_key added, and only that
+# stops the AyBar this uninstall is about to remove, never one from another path
+quit_aybar() {
+	local app pids pid n=0
+	app=$(awk -F'\t' '$7 == "app" { print $2; exit }' "$INVENTORY")
+	[ -n "$app" ] && [ -d "$app" ] || return 0
+	[ "$FORCE" = 1 ] || [ "$(any_sha "$app")" = "$(inv_field "$app" 3)" ] || return 0
+	pids=$(aybar_pids "$app")
+	[ -n "$pids" ] || return 0
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "quit AyBar"
+		return 0
+	fi
+	for pid in $pids; do kill "$pid" 2>/dev/null || true; done
+	while [ -n "$(aybar_pids "$app")" ] && [ "$n" -lt 20 ]; do
+		sleep 0.25
+		n=$((n + 1))
+	done
+	for pid in $(aybar_pids "$app"); do kill -9 "$pid" 2>/dev/null || true; done
+	say "quit AyBar"
+}
+
+aybar_pids() {
+	ps -xo pid=,comm= | AY_SHIPYARD_EXE="$1/Contents/MacOS/AyBar" awk '
+		{ pid = $1; sub(/^[ \t]*[0-9]+[ \t]+/, "") }
+		$0 == ENVIRON["AY_SHIPYARD_EXE"] { print pid }'
+}
+
 remove_aybar_key() {
 	local mode cur want flat tmp
 	mode=$(state_get aybar_key)
@@ -3236,7 +3426,7 @@ apply_path() {
 		return 0
 	fi
 	if [ "$MODIFY_RC" != 1 ]; then
-		if [ "$YES" = 1 ] || ! ask_yes_no "$question"; then
+		if [ "$YES" = 1 ] || ! ask_tty "$question" y; then
 			say "${lead}Add $noun to $rc (or rerun with --modify-rc):"
 			printf '%s\n' "$lines" | sed 's/^/  /'
 			return 0
@@ -3288,27 +3478,7 @@ print_summary() {
 		say "review and merge these by hand:"
 		printf '%s' "$NEW_FILES" | sed 's/^/  /'
 	fi
-	if contains_word "$COMPONENTS" gateway && [ "$KEY_IS_NEW" = 1 ]; then
-		# printed once, never logged
-		printf '\nGateway client key (stored only in %s):\n  %s\n\n' "$GW_CONFIG" "$CLIENT_KEY"
-		printf 'Use it from Claude Code:\n'
-		printf '  export ANTHROPIC_BASE_URL=http://127.0.0.1:%s\n' "$PORT"
-		printf '  export ANTHROPIC_AUTH_TOKEN=%s\n' "$CLIENT_KEY"
-		if ! ay_present; then
-			printf 'Sign in to a provider: %s -config %s -claude-login\n' "$BIN_DIR/ay-gateway" "$GW_CONFIG"
-		fi
-	fi
-	if [ "$MGMT_FILE_NEW" = 1 ]; then
-		printf '\nGateway management key: stored in %s (mode 0600), not shown.\n' "$MGMT_KEY_FILE"
-		printf 'It unlocks the management API, the MCP server at http://127.0.0.1:%s/mcp (Authorization: Bearer <key>),\n' "$PORT"
-		printf 'the AyBar gateway switches and ay login. README: "Management key".\n'
-	fi
 	print_approvals
-}
-
-# a terminal to ask on; prompts go there, never to the piped script on stdin
-can_prompt() {
-	[ -t 1 ] && { : </dev/tty; } 2>/dev/null
 }
 
 gateway_answers() {
@@ -3321,11 +3491,28 @@ gateway_answers() {
 	[ "$code" = 200 ]
 }
 
+# how to start ay from now on: "ok" by name, "new" by name in a new terminal (the
+# rc file has the PATH line), "full" only with its path
+ay_reach() {
+	local rc
+	case ":${PATH:-}:" in *":$BIN_DIR:"*) echo ok; return 0 ;; esac
+	if rc=$(rc_file) && [ -f "$rc" ] && grep -qxF "$(rc_line)" "$rc"; then echo new; else echo full; fi
+}
+
 login_hint() {
-	say "Next: run \`ay login\` to sign in"
-	say "After sign-in, run: ay"
-	case ":${PATH:-}:" in *":$BIN_DIR:"*) ;; *)
-		say "(ay is in $BIN_DIR, which is not on your PATH yet: use $BIN_DIR/ay login until you open a new terminal)"
+	case "$(ay_reach)" in
+	ok)
+		say "Next: run \`ay login\` to sign in"
+		say "After sign-in, run: ay"
+		;;
+	new)
+		say "Next: open a new terminal and run \`ay login\` to sign in"
+		say "After sign-in, run: ay"
+		;;
+	*)
+		say "$BIN_DIR is not on your PATH, so ay only runs by its full path until you add the line above"
+		say "Next: run \`$BIN_DIR/ay login\` to sign in"
+		say "After sign-in, run: $BIN_DIR/ay"
 		;;
 	esac
 }
@@ -3344,6 +3531,10 @@ run_ay_login() {
 		log_line "ay login exited $rc"
 		printf "ay login did not finish (exit %s). The install is complete; run \`ay login\` to try again.\n" "$rc" >&2
 	fi
+	case "$(ay_reach)" in
+	new) say "Open a new terminal to use ay by name" ;;
+	full) say "$BIN_DIR is not on your PATH: start ay with $BIN_DIR/ay until you add the line above" ;;
+	esac
 	return 0
 }
 
@@ -3385,7 +3576,7 @@ run_claude_installer() {
 # offers to install or update Claude Code. It never fails the install and never
 # uses sudo; uninstall leaves Claude Code alone, so nothing goes in the inventory
 offer_claude_code() {
-	local answer="" question how doing rc=0
+	local question how doing rc=0
 	[ "$NO_CLAUDE_CODE" = 0 ] || return 0
 	ay_present || return 0
 	find_claude
@@ -3413,20 +3604,9 @@ offer_claude_code() {
 		dry "$doing: $how"
 		return 0
 	fi
-	if [ "$YES" != 1 ]; then
-		if can_prompt; then
-			printf '%s [Y/n] ' "$question" >/dev/tty
-			IFS= read -r answer </dev/tty || answer=n
-		else
-			answer=n
-		fi
-		case "$answer" in
-		'' | y | Y | yes | YES | Yes) ;;
-		*)
-			say "To $doing, run: $how"
-			return 0
-			;;
-		esac
+	if [ "$YES" != 1 ] && ! ask_tty "$question" y; then
+		say "To $doing, run: $how"
+		return 0
 	fi
 	log_line "$doing: $how"
 	# Ctrl-C ends the command, not the installer
@@ -3463,8 +3643,12 @@ offer_claude_code() {
 
 # the last thing install does: sign in to an account with the ay it just installed
 offer_login() {
-	local answer=""
-	ay_present || return 0
+	if ! ay_present; then
+		if [ "$DRY_RUN" != 1 ] && [ "$KEY_IS_NEW" = 1 ]; then
+			say "Next: sign in to a provider with: $BIN_DIR/ay-gateway -config $GW_CONFIG -claude-login"
+		fi
+		return 0
+	fi
 	if [ "$DRY_RUN" = 1 ]; then
 		[ -z "$LOGIN_PROVIDER" ] || dry "run $BIN_DIR/ay login --provider $LOGIN_PROVIDER --yes"
 		return 0
@@ -3479,62 +3663,36 @@ offer_login() {
 		return 0
 	fi
 	if ! gateway_answers; then
-		say "Next: start the gateway ($BIN_DIR/ay-gateway -config $GW_CONFIG), then run \`ay login\` to sign in"
-		say "After sign-in, run: ay"
+		say "The gateway is not running; start the gateway with: $BIN_DIR/ay-gateway -config $GW_CONFIG"
+		login_hint
 		return 0
 	fi
 	if [ -n "$LOGIN_PROVIDER" ]; then
 		run_ay_login /dev/null --provider "$LOGIN_PROVIDER" --yes
 		return 0
 	fi
-	printf '\nSign in to an account now? [Y/n] ' >/dev/tty
-	IFS= read -r answer </dev/tty || answer=n
-	case "$answer" in
-	'' | y | Y | yes | YES | Yes) run_ay_login /dev/tty ;;
-	*) login_hint ;;
-	esac
+	if ask_tty "Sign in to an account now?" y; then
+		run_ay_login /dev/tty
+	else
+		login_hint
+	fi
 	return 0
 }
 
-# what macOS may ask once everything is in place; the installer never removes a
-# quarantine flag or works around Gatekeeper, the user approves
+# what macOS may ask; the installer never removes a quarantine flag or works
+# around Gatekeeper, the user approves
 print_approvals() {
 	if [ -n "$QUARANTINED" ]; then
-		printf '
-These files came with a quarantine flag, which ay-shipyard leaves in place:
-'
+		printf 'These files came with a quarantine flag, which ay-shipyard leaves in place:\n'
 		printf '%s' "$QUARANTINED" | sed 's/^/  /'
-		printf 'macOS checks them the first time they run or load. If it blocks one, open
-'
-		printf 'System Settings > Privacy & Security, click "Allow Anyway" (or "Open Anyway")
-'
-		printf 'next to it, then start it again (for the gateway: install.sh doctor shows its state).
-'
+		printf 'If macOS blocks one, allow it in System Settings > Privacy & Security, then start it again.\n'
 	fi
 	if [ "$AYBAR_INSTALLED" = 1 ]; then
-		cat <<EOF
-
-AyBar is in $AYBAR_DEST. It is ad-hoc signed, not notarized, so macOS may stop
-its first launch:
-  1. Open it once: open "$AYBAR_DEST"
-  2. If macOS says it could not verify AyBar, click Done. Then open System
-     Settings > Privacy & Security, scroll to Security and click "Open Anyway"
-     next to AyBar, and confirm with your password or Touch ID. Since macOS 15
-     this is the only way; Control-click > Open no longer skips the check.
-  3. If it opens without asking, there is nothing to approve: a download made
-     with curl carries no quarantine flag, so Gatekeeper has nothing to check.
-AyBar may also ask for Keychain access when it reads a stored login; choose
-Always Allow, or it asks again at every start.
-EOF
+		say "Open AyBar with: open \"$AYBAR_DEST\""
+		say "(if macOS blocks it: System Settings > Privacy & Security > \"Open Anyway\")"
 	fi
 	if [ "$LB_SENDER_STARTED" = 1 ]; then
-		cat <<EOF
-
-The logbook sender connects to $LOGBOOK_RECEIVER. If macOS asks whether
-archive-send may find and connect to devices on your local network, allow it,
-or it can't send. You can change that later in System Settings > Privacy &
-Security > Local Network.
-EOF
+		say "If macOS asks whether archive-send may use your local network, allow it: it sends the logbook to $LOGBOOK_RECEIVER"
 	fi
 	return 0
 }
@@ -3563,6 +3721,7 @@ cmd_install() {
 	open_log
 	if [ "$DRY_RUN" != 1 ]; then
 		INV_READY=1
+		restore_kept
 		telemetry_ensure_id
 		# a rollback of the gateway upgrade must leave the install ID alone
 		ROLLBACK=""
@@ -3661,9 +3820,21 @@ cmd_uninstall() {
 		printf 'error: uninstall always removes every component; drop --components\n' >&2
 		exit 2
 	fi
-	if [ ! -f "$INVENTORY" ]; then
+	if [ ! -f "$INVENTORY" ] && [ ! -f "$KEPT_FILE" ]; then
 		say "ay-shipyard has not installed anything for this user (no $INVENTORY)"
 		return 0
+	fi
+	if [ ! -f "$INVENTORY" ] && [ "$PURGE" != 1 ]; then
+		say "ay-shipyard is already uninstalled; uninstall --purge removes what it kept:"
+		cut -f2 "$KEPT_FILE" | while IFS= read -r path; do if [ -f "$path" ] || [ "$path" = "$AUTH_DIR" ]; then say "  $path"; fi; done
+		return 0
+	fi
+	if [ "$DRY_RUN" = 1 ] && [ -f "$KEPT_FILE" ]; then
+		# taking the kept list back changes files, so do it on copies
+		if [ -f "$INVENTORY" ]; then cp "$INVENTORY" "$TMP_ROOT/inventory"; fi
+		cp "$KEPT_FILE" "$TMP_ROOT/kept"
+		INVENTORY="$TMP_ROOT/inventory"
+		KEPT_FILE="$TMP_ROOT/kept"
 	fi
 	if [ "$PURGE" = 1 ] && [ "$DRY_RUN" != 1 ]; then
 		if ! ask_yes_no "Purge also deletes the configs, the credentials in $AUTH_DIR (if ay-shipyard created it) and logbook data. Continue?"; then
@@ -3675,7 +3846,10 @@ cmd_uninstall() {
 		LOG_OPEN=1
 	fi
 	log_line "uninstall (purge=$PURGE force=$FORCE)"
+	restore_kept
+	[ -f "$INVENTORY" ] || : >"$INVENTORY"
 	dirs="$TMP_ROOT/dirs"
+	awk -F'\t' '$1 == "dir"' "$INVENTORY" >"$TMP_ROOT/dirlines"
 	awk -F'\t' '$1 == "dir" { print length($2) "\t" $2 "\t" $7 }' "$INVENTORY" | sort -rn | cut -f2- >"$dirs"
 
 	# agents first so nothing runs the binaries while they go away
@@ -3689,6 +3863,7 @@ cmd_uninstall() {
 		launchctl_bootout "$label"
 	done <"$INVENTORY"
 
+	quit_aybar
 	remove_aybar_key
 	remove_ay_links
 
@@ -3714,11 +3889,21 @@ EOF2
 		config)
 			if [ "$PURGE" != 1 ]; then
 				keep_note "$path (config; --purge removes it)"
+				[ "$origin" = adopted ] || kept_add "$line"
 				[ "$DRY_RUN" = 1 ] || inv_del "$path"
 				continue
 			fi
 			if [ "$origin" = adopted ]; then
 				keep_note "$path (it was yours before ay-shipyard adopted it)"
+				[ "$DRY_RUN" = 1 ] || inv_del "$path"
+				continue
+			fi
+			;;
+		secret)
+			# the kept gateway config only has the hash of this key
+			if [ "$PURGE" != 1 ] && [ -f "$GW_CONFIG" ] && [ -f "$path" ]; then
+				keep_note "$path (key of the kept gateway config; --purge removes it)"
+				kept_add "$line"
 				[ "$DRY_RUN" = 1 ] || inv_del "$path"
 				continue
 			fi
@@ -3777,6 +3962,12 @@ EOF2
 	done
 
 	if [ "$DRY_RUN" = 1 ]; then
+		while IFS=$'\t' read -r path class; do
+			case "$class" in auth | data | log)
+				if [ "$PURGE" = 1 ] && [ -d "$path" ]; then dry "remove $path and everything in it"; fi
+				;;
+			esac
+		done <"$dirs"
 		say "dry run: nothing was changed"
 		return 0
 	fi
@@ -3786,6 +3977,11 @@ EOF2
 	rm -f "$GW_LOG_DIR/gateway.out.log" "$GW_LOG_DIR/gateway.err.log" \
 		"$LB_LOG_DIR/archive-writer.out.log" "$LB_LOG_DIR/archive-writer.err.log" \
 		"$LB_LOG_DIR/archive-sender.out.log" "$LB_LOG_DIR/archive-sender.err.log"
+	if [ "$PURGE" = 1 ] && [ -n "$(awk -F'\t' -v p="$AYBAR_DIR" '$1 == p' "$dirs")" ]; then
+		# AyBar's own files, when ~/.aybar was not there before it
+		rm -f "$AYBAR_DIR/settings.json" "$AYBAR_DIR/status.json"
+		safe_rm_rf "$HOME/Library/Logs/AyBar"
+	fi
 	if [ -d "$PLUGINS_DIR/.shadow" ]; then
 		# copies the gateway makes of the plugins it loaded
 		find "$PLUGINS_DIR/.shadow" -maxdepth 1 -type f -name 'ay-plugin-*' -delete 2>/dev/null || true
@@ -3840,9 +4036,24 @@ EOF2
 	LOG_OPEN=0
 	rm -f "$LOG_FILE" "$INVENTORY" "$STATE_FILE"
 	rm -rf "$BACKUP_DIR"
+	if [ "$PURGE" != 1 ]; then
+		# credentials, data or logs that stay need the record as much as the configs
+		while IFS=$'\t' read -r path class; do
+			case "$class" in auth | data | log | creds)
+				if [ -d "$path" ] && [ -n "$(ls -A "$path")" ]; then : >>"$KEPT_FILE"; fi
+				;;
+			esac
+		done <"$dirs"
+	fi
 	while IFS=$'\t' read -r path class; do
 		[ -n "$path" ] && rmdir "$path" 2>/dev/null || true
 	done <"$dirs"
+	if [ -f "$KEPT_FILE" ]; then
+		while IFS=$'\t' read -r kind path sha origin backup comp class extra; do
+			[ -d "$path" ] || continue
+			kept_add "$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$kind" "$path" "$(dir_id "$path")" "$origin" "$backup" "$comp" "$class" "$extra")"
+		done <"$TMP_ROOT/dirlines"
+	fi
 	say "uninstalled ($removed item(s) removed)"
 	if [ -n "$KEPT" ]; then printf 'kept:\n%s' "$KEPT"; fi
 	return 0
@@ -3881,7 +4092,7 @@ doctor_management_key() {
 	if [ ! -f "$MGMT_KEY_FILE" ]; then
 		# a recorded file that went missing is already reported above
 		inv_get "$MGMT_KEY_FILE" >/dev/null ||
-			doc_warn "no management key file at $MGMT_KEY_FILE; ay login and AyBar cannot change the gateway (see README, Management key)"
+			doc_warn "no management key file at $MGMT_KEY_FILE; ay login and AyBar cannot change the gateway; install.sh --new-management-key makes a new one"
 		return 0
 	fi
 	mode=$(stat -f %Lp "$MGMT_KEY_FILE" 2>/dev/null || true)

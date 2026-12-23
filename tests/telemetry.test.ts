@@ -387,6 +387,8 @@ describe("telemetry install id", () => {
     sb.run(["doctor", "--manifest", mf]);
     expect(sb.run(["uninstall", "--yes", "--manifest", mf]).code).toBe(0);
     expect(installId(sb)).toBeNull();
+    // the ID never outlives the uninstall, even though the configs do
+    expect(sb.run(["uninstall", "--yes", "--purge", "--manifest", mf]).code).toBe(0);
     expect(sb.exists(".config/ay")).toBe(false);
 
     const sent = await posts(sb, 4);
@@ -440,7 +442,7 @@ describe("telemetry install id", () => {
     expect(installId(sb)).not.toBeNull();
     expect(sb.run(["uninstall", "--yes", "--manifest", mf], { AY_TELEMETRY: "0" }).code).toBe(0);
     expect(installId(sb)).toBeNull();
-    expect(sb.exists(".local/share/ay-shipyard")).toBe(false);
+    expect(sb.exists(".local/share/ay-shipyard/state")).toBe(false);
   });
 
   test("a file that holds no UUID is replaced, a hand-edited UUID is kept", async () => {

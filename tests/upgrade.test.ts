@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { join } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { Releases, Sandbox, sha256, writeManifest } from "./helpers";
 
 // installs spawn a gateway and wait for its health check
@@ -76,6 +76,18 @@ describe("upgrade", () => {
     expect(await sb.modelsOwner(key)).toBe("fake-0.2.0");
     const inv = sb.read(".local/share/ay-shipyard/manifest.tsv");
     expect(inv).toContain(oldSha);
+  });
+
+  test("a new management key survives the rollback of the same run", async () => {
+    const sb = box();
+    expect(install(sb, "0.2.0").code).toBe(0);
+    const file = sb.h(".config/ay/main.management-key");
+    rmSync(file);
+    const r = install(sb, "0.4.0", "--new-management-key");
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("previous version is back");
+    const res = await fetch(`http://127.0.0.1:${sb.port}/v0/management/config`, { headers: { Authorization: `Bearer ${readFileSync(file, "utf8")}` } });
+    expect(res.status).toBe(200);
   });
 
   test("an upgrade that answers 500 is rolled back too", async () => {

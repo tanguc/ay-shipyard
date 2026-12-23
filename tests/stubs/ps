@@ -1,0 +1,5 @@
+#!/bin/bash
+# shows only the processes a test lists in $STUB_STATE/ps.out, never the real ones
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+cat "$STUB_STATE/ps.out" 2>/dev/null || true

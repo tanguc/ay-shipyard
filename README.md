@@ -38,12 +38,12 @@ Use `bash`, not `sh`: macOS's `sh` is bash in POSIX mode and works too, but a sy
 
 Then:
 
-1. Run the installer. If Claude Code is missing or too old it asks `Install Claude Code now? [Y/n]` (or `Update`). At the end it asks `Sign in to an account now? [Y/n]`. Answer yes and `ay login` opens the browser, names the account from its email and writes it into the ay config. If you skip it, or there's no terminal, run `ay login` yourself later.
+1. Run the installer. If Claude Code is missing or too old it asks `Install Claude Code now? [Y/n]` (or `Update`). It asks once whether Claude Code may skip permission prompts (see [Permissions](#permissions)), and whether to add `~/.local/bin` to your `PATH`, which `ay` needs to work by name. At the end it asks `Sign in to an account now? [Y/n]`. Answer yes and `ay login` opens the browser, names the account from its email and writes it into the ay config. If you skip it, or there's no terminal, run `ay login` yourself later.
 2. Run `ay`. The first Claude account you sign in is the default, so plain `ay` starts Claude Code on it, and `ay <name>` starts another account. If the installer added `~/.local/bin` to your `PATH`, open a new terminal first.
 
 No shell functions are needed: every profile also gets an `ay-<name>` command in `~/.local/bin` (`ay-gmail` runs `ay gmail`), made by `ay links` during the install and by `ay login` for each new account. If you want shell functions on top, run the installer with `--shell-functions`.
 
-On a fresh gateway install it also prints the generated client key once, with the two variables Claude Code needs if you use the gateway without `ay`:
+To use the gateway from another client, or from Claude Code without `ay`, point it at the gateway with the client key, which is under `access.api-keys` in `~/.config/ay-gateway/config.yaml`. The installer never prints it:
 
 ```sh
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8317
@@ -79,9 +79,9 @@ When `ay` is installed, the installer looks for `claude` on your `PATH` and in `
 
 ### Release mode and build mode
 
-**Release mode** (`--source release`, the default) downloads every component that has a release in the manifest. Without `--components` that is the whole stack: gateway, bulkhead, logbook (installed but not started, see below), ay and AyBar. A component whose manifest entry says `release=none` is left out of the default set, and naming it in `--components` stops the run unless a checkout is given for it.
+**Release mode** (`--source release`, the default) downloads every component that has a release in the manifest. Without `--components` that is gateway, bulkhead, ay and AyBar. The logbook is opt-in: it joins with `--logbook-receiver` or when `--components` names it, and an install that already has it keeps it and keeps upgrading it. A component whose manifest entry says `release=none` is left out of the default set, and naming it in `--components` stops the run unless a checkout is given for it.
 
-**Build mode** (`--source build --src-dir DIR`) builds everything from local checkouts (`DIR/ay-gateway`, `DIR/ay-bulkhead`, `DIR/ay-logbook`, `DIR/ay`, `DIR/ay-bar`, or `DIR/aybar` for a checkout made before the rename), with `gateway,bulkhead,ay` as the default set. AyBar needs Xcode and Tuist and is skipped with a message when they're missing.
+**Build mode** (`--source build --src-dir DIR`) builds everything from local checkouts (`DIR/ay-gateway`, `DIR/ay-bulkhead`, `DIR/ay-logbook`, `DIR/ay`, `DIR/ay-bar`, or `DIR/aybar` for a checkout made before the rename), with `gateway,bulkhead,ay` as the default set (`--logbook-receiver` adds the logbook). AyBar needs Xcode and Tuist and is skipped with a message when they're missing.
 
 The two mix: in release mode, `--src NAME=PATH` builds that one component from a checkout even though it has a release, and `--src-dir` fills in components without a release (and adds `gateway,bulkhead,ay` to the default set).
 
@@ -90,7 +90,7 @@ Other paths:
 | What | Where |
 | --- | --- |
 | gateway credentials (auth dir) | `~/.ay-gateway`, mode 0700 |
-| service logs | `~/Library/Logs/ay-gateway/`, `~/Library/Logs/ay-logbook/` |
+| service logs | `~/Library/Logs/ay-gateway/` (mode 0700), `~/Library/Logs/ay-logbook/` |
 | logbook data | `~/.local/share/llm-archive/` (queue, spill, usage), mode 0700 |
 | installer state | `~/.local/share/ay-shipyard/` (`manifest.tsv`, `state`, `backups/`) |
 | installer log | `~/Library/Logs/ay-shipyard/install.log` |
@@ -107,13 +107,19 @@ ay-bulkhead is installed but left disabled (`plugins.configs.account-scope.enabl
 
 ### ay-logbook
 
-The logbook needs a receiver to ship its data. Without `--logbook-receiver user@IP` the binaries and the plugin are installed, the plugin stays disabled and no agent is started. With it, the installer writes `archive.yaml` (0600) with an internal-disk queue and spill under `/System/Volumes/Data<HOME>/.local/share/llm-archive`, reads the volume UUID with `diskutil`, creates the data directories with mode 0700 and loads the writer and sender agents. A HOME on an external volume is refused for this step, since both queues must sit on the internal disk.
+The logbook is not installed by default. It needs a receiver to ship its data, so `--logbook-receiver user@IP` adds it. With `--components` naming it and no receiver, the binaries and the plugin are installed, the plugin stays disabled and no agent is started. With it, the installer writes `archive.yaml` (0600) with an internal-disk queue and spill under `/System/Volumes/Data<HOME>/.local/share/llm-archive`, reads the volume UUID with `diskutil`, creates the data directories with mode 0700 and loads the writer and sender agents. A HOME on an external volume is refused for this step, since both queues must sit on the internal disk.
 
 ### ay CLI
 
 The starter `~/.config/ay/config.yaml` has one gateway (`main`, the installed one, with `management_key_file: ~/.config/ay/main.management-key`) and one profile (`claude`, run it with `ay claude`). The Claude model IDs come from the manifest. ay reads the client key from the gateway config on every run, and the management key from that file.
 
 After installing ay the installer runs `ay links` as you, which puts one `ay-<name>` symlink to `ay` per profile in `~/.local/bin` (`ay-claude` for the starter profile; `ay login` adds `ay-<account>` later). `ay links` never touches a file that is not a symlink to ay, such as `ay-gateway`, it skips it with a warning. The links it made are recorded in the state manifest. With a `--prefix` whose `bin` you can't write without sudo, no links are made. Plain `ay` and `ay <name>` need ay 0.4.0 or later, the `ay-<name>` commands 0.8.0. `ay login` (version 0.3.0 and later) adds an `accounts:` entry and, for a Claude account, a `claude-<name>` profile to this file, and rewrites it in its own layout (blank lines go, comments stay). ay-shipyard doesn't count that as an edit of yours, see Config files below.
+
+### Permissions
+
+When the installer first writes the ay config it asks `Let Claude Code run commands and edit files without asking you each time? [y/N]` and writes the answer as `skip_permissions: true` or `false`. With `--yes` or without a terminal the answer is no; `--skip-permissions` answers yes. To change it later, edit that line in `~/.config/ay/config.yaml`, or set the key on one profile.
+
+An ay config that exists already is never changed for this. From ay 0.10.0 on, a config without the key means Claude Code asks (it used to skip); the installer says so once, and `skip_permissions: true` brings the old behavior back.
 
 ## Management key
 
@@ -133,11 +139,16 @@ Where it lives:
 
 `management.allow-remote` is written as `false`: the API answers this Mac only.
 
-The installer never prints the key, logs it or sends it anywhere; the final summary only says where the file is. It never replaces an existing key or key file. On an upgrade, a config that already holds a hashed key but has no key file gets a one-time note saying how to give ay and AyBar the plain key. A config you edited or adopted is never rewritten, so it gets no key; the run says so and what to set. The AyBar entry is added once (an entry already there, or one you remove later, is left as it is).
+The installer never prints the key, logs it or sends it anywhere; it is only in the places above. It never replaces an existing key file. When the config holds a hashed key and the key file is gone, the plain key can't be read back:
+
+- a reinstall over a config that an uninstall kept makes a new key by itself, in the key file and in the config; everything else in the config stays, account pins included
+- an installed gateway keeps its key, because something else may use it. The run says so once, and `install.sh --new-management-key` makes a new one
+
+A config you edited or adopted is never rewritten otherwise, so it gets no key; the run says so and what to set. The AyBar entry is added once (an entry already there, or one you remove later, is left as it is).
 
 `install.sh doctor` checks that the key file exists and is mode 0600, and that `GET /v0/management/config` with it answers 200.
 
-`uninstall` removes the key file, and the AyBar entry if the installer added it (the credentials file too, if the installer created it and nothing else is in it). An AyBar entry you changed since is kept. The gateway config is kept without `--purge`, with its hash, so a later install finds a key but no key file and prints the note above.
+`uninstall` keeps the key file next to the kept gateway config, which only has its hash, and `--purge` removes both. It removes the AyBar entry if the installer added it (the credentials file too, if the installer created it and nothing else is in it). An AyBar entry you changed since is kept.
 
 To rotate by hand, set a new plain `management.secret-key` in the gateway config, restart the gateway (`launchctl kickstart -k gui/$(id -u)/com.tanguc.ay-gateway`; it hashes the value), then write the same value to `~/.config/ay/main.management-key` (mode 0600) and into AyBar under Settings > Gateway.
 
@@ -174,9 +185,11 @@ install.sh [install|uninstall|status|doctor] [options]
 | `--manifest FILE` | a component manifest instead of the one built into the script |
 | `--port N` | gateway port, default 8317, remembered for later runs |
 | `--prefix DIR` | binaries in `DIR/bin`, plugins in `DIR/share/ay-gateway/plugins`, default `~/.local`; remembered, and changing it needs an uninstall first |
-| `--logbook-receiver H` | `user@IP` of the logbook receiver |
+| `--logbook-receiver H` | `user@IP` of the logbook receiver; adds the logbook to the default components |
+| `--skip-permissions` | write `skip_permissions: true` into a new ay config, so Claude Code runs commands and edits files without asking (see Permissions) |
+| `--new-management-key` | make a new management key when its file is gone (see Management key) |
 | `--dry-run` | print every action and change nothing: no download, no build, no file, no log, no launchctl call that changes state |
-| `--yes` | never prompt (no sign-in question either); installs or updates Claude Code when needed; confirms `--purge`; does not edit your shell rc file and never agrees to sudo |
+| `--yes` | never prompt (no sign-in question either); installs or updates Claude Code when needed; confirms `--purge`; does not edit your shell rc file, leaves permission prompts on and never agrees to sudo |
 | `--modify-rc` | add the PATH block to your shell rc file without asking |
 | `--shell-functions` | also put the `ay shell-init` line, which defines the ay shell functions, in that block; `ay`, `ay <name>` and the `ay-<name>` commands don't need them |
 | `--no-claude-code` | don't offer to install or update Claude Code |
@@ -297,7 +310,7 @@ command -v ay >/dev/null && eval "$(ay shell-init zsh)"
 
 **LaunchAgents.** The labels are `com.tanguc.ay-gateway`, `com.tanguc.ay-logbook-writer` and `com.tanguc.ay-logbook-sender`. An install keeps the labels it was made with: an older install under other labels is upgraded and uninstalled under those, read from its state manifest. `AY_SHIPYARD_LABEL_PREFIX` sets another prefix for a fresh install (a throwaway label for a real launchd test, say); changing it on an installed machine needs an uninstall first. A job with another label, like a `local.ay-gateway` you run yourself, is never touched; only the port check notices it when it holds the same port. The installer writes the plist with absolute paths (launchd doesn't expand `~`), boots out a loaded job with the same label, then runs `launchctl bootstrap gui/<uid>` and `kickstart`, and waits for the health check. Uninstall boots the jobs out before it removes their binaries. When HOME or the install paths sit on an external volume it warns that launchd jobs may be denied access at login.
 
-**Secrets.** The client key is generated with `openssl rand -hex 24`, written only into the 0600 gateway config, printed once at the end and never logged. The management key is described under Management key and is never printed. Health checks pass it to curl on stdin, not on the command line; so do the GitHub API calls with `GH_TOKEN`.
+**Secrets.** The client key is generated with `openssl rand -hex 24`, written only into the 0600 gateway config, never printed and never logged. The management key is described under Management key and is never printed. Health checks pass it to curl on stdin, not on the command line; so do the GitHub API calls with `GH_TOKEN`.
 
 **Failures.** Every step is logged to `~/Library/Logs/ay-shipyard/install.log`. A failure prints the step it stopped in. Each file is recorded in the state manifest right after it lands, so `uninstall` cleans up after a run that stopped halfway.
 
@@ -316,8 +329,9 @@ Uninstall stops the agents, removes every file in the state manifest (newest fir
 
 - A file changed since install is kept and reported, and the state manifest stays so a later `uninstall --force` can finish. A recorded `ay-<name>` link that is no longer a link to `ay` counts as changed.
 - When the `ay` it removes is the one it installed, the `ay-<name>` links `ay login` made after the install go too: symlinks in the bin dir whose target is `ay` (or the path of that `ay`). Regular files and links to anything else stay.
-- Configs and the auth dir are kept unless `--purge`. A kept gateway config still starts with the `# written by ay-shipyard` header, so a later install reuses it, with the same client key.
-- `--purge` deletes only what ay-shipyard created: an auth dir that existed before, or a config that was yours before `--adopt`, is left in place and reported.
+- AyBar is quit before its app is removed, only when it runs from the installed path.
+- Configs, the management key file and the auth dir are kept unless `--purge`. `~/.local/share/ay-shipyard/kept.tsv` lists what stayed, so a later install, or `uninstall --purge` on its own, still knows ay-shipyard made it. A kept gateway config still starts with the `# written by ay-shipyard` header, so a later install reuses it, with the same client key.
+- `--purge` deletes only what ay-shipyard created: an auth dir that existed before, or a config that was yours before `--adopt`, is left in place and reported. It takes AyBar's own `settings.json`, `status.json` and `~/Library/Logs/AyBar` too when the installer created `~/.aybar`.
 - Service logs the agents wrote are removed; other files in the log directories are kept unless `--purge`.
 - Claude Code is never removed, whoever installed it.
 - `$TMPDIR/ay-pluginhost` is left alone, even with `--purge`: every gateway of the same user shares it.

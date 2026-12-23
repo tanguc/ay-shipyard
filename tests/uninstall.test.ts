@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { alive, diffSnapshots, Releases, Sandbox, writeManifest } from "./helpers";
 
@@ -30,7 +30,18 @@ function args(sb: Sandbox, ...more: string[]): string[] {
   return ["install", "--yes", "--components", "gateway", "--port", String(sb.port), "--manifest", mf, "--release-base-url", rel.url(), ...more];
 }
 
-const KEPT_CONFIG = [".config", ".config/ay-gateway", ".config/ay-gateway/config.yaml"];
+// the config, the key file its hash belongs to, and the record that both are ours
+const KEPT_CONFIG = [
+  ".config",
+  ".config/ay-gateway",
+  ".config/ay-gateway/config.yaml",
+  ".config/ay",
+  ".config/ay/main.management-key",
+  ".local",
+  ".local/share",
+  ".local/share/ay-shipyard",
+  ".local/share/ay-shipyard/kept.tsv",
+];
 
 function onlyAdded(diff: string[], allowed: string[]): string[] {
   return diff.filter((d) => !allowed.some((a) => d.startsWith(`${a}: (absent) ->`)));
@@ -47,7 +58,7 @@ describe("uninstall", () => {
     expect(u.out).toContain("config.yaml (config; --purge removes it)");
     const diff = diffSnapshots(before, sb.snapshot());
     expect(onlyAdded(diff, KEPT_CONFIG)).toEqual([]);
-    expect(diff.length).toBe(3);
+    expect(diff.length).toBe(KEPT_CONFIG.length);
   });
 
   test("stops the gateway before removing its files", () => {
@@ -104,6 +115,65 @@ describe("uninstall", () => {
     expect(u.code).toBe(0);
     expect(sb.exists(".ay-gateway/old-login.json")).toBe(true);
     expect(u.out).toContain("existed before ay-shipyard");
+  });
+
+  test("purge after uninstall, reinstall and uninstall still knows the auth dir is ours", () => {
+    const sb = box();
+    const before = sb.snapshot();
+    expect(sb.run(args(sb)).code).toBe(0);
+    writeFileSync(sb.h(".ay-gateway/claude-me.json"), "{}\n");
+    writeFileSync(sb.h("Library/Logs/ay-gateway/other.log"), "x\n");
+    expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
+    expect(sb.run(args(sb)).code).toBe(0);
+    expect(sb.exists(".local/share/ay-shipyard/kept.tsv")).toBe(false);
+    const dry = sb.run(["uninstall", "--yes", "--purge", "--dry-run"]);
+    expect(dry.out).toContain(`[dry-run] remove ${sb.h(".ay-gateway")} and everything in it`);
+    const u = sb.run(["uninstall", "--yes", "--purge"]);
+    expect(u.code).toBe(0);
+    expect(u.out).not.toContain("existed before ay-shipyard");
+    expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
+  });
+
+  test("--purge works on its own after an uninstall; a plain uninstall then lists what is left", () => {
+    const sb = box();
+    const before = sb.snapshot();
+    expect(sb.run(args(sb)).code).toBe(0);
+    writeFileSync(sb.h(".ay-gateway/claude-me.json"), "{}\n");
+    expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
+    const kept = sb.snapshot();
+    const again = sb.run(["uninstall", "--yes"]);
+    expect(again.code).toBe(0);
+    expect(again.out).toContain("already uninstalled");
+    expect(again.out).toContain(sb.h(".ay-gateway"));
+    expect(sb.run(["uninstall", "--yes", "--purge", "--dry-run"]).code).toBe(0);
+    expect(diffSnapshots(kept, sb.snapshot())).toEqual([]);
+    expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);
+    expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
+  });
+
+  test("an auth dir someone else made after the uninstall is not taken for ours", () => {
+    const sb = box();
+    expect(sb.run(args(sb)).code).toBe(0);
+    writeFileSync(sb.h(".ay-gateway/claude-me.json"), "{}\n");
+    expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
+    rmSync(sb.h(".ay-gateway"), { recursive: true });
+    mkdirSync(sb.h(".ay-gateway"), { mode: 0o700 });
+    writeFileSync(sb.h(".ay-gateway/other.json"), "{}\n");
+    expect(sb.run(args(sb)).code).toBe(0);
+    const u = sb.run(["uninstall", "--yes", "--purge"]);
+    expect(u.out).toContain("existed before ay-shipyard");
+    expect(sb.exists(".ay-gateway/other.json")).toBe(true);
+  });
+
+  test("an auth dir that predates us stays through uninstall, reinstall and purge", () => {
+    const sb = box();
+    mkdirSync(sb.h(".ay-gateway"), { mode: 0o700 });
+    writeFileSync(sb.h(".ay-gateway/old-login.json"), "{}\n");
+    expect(sb.run(args(sb)).code).toBe(0);
+    expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
+    expect(sb.run(args(sb)).code).toBe(0);
+    expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);
+    expect(sb.exists(".ay-gateway/old-login.json")).toBe(true);
   });
 
   test("a file modified after install is kept and reported; --force removes it", () => {

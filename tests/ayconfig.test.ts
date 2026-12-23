@@ -33,7 +33,7 @@ function args(sb: Sandbox, extra = "", ...more: string[]): string[] {
   return ["install", "--yes", "--components", "gateway,ay", "--port", String(sb.port), "--manifest", mf, "--release-base-url", rel.url(), ...more];
 }
 
-const NEW_MODELS = "\nay.claude_models.opus=claude-opus-5-6\n";
+const NEW_MODELS = "\nay.claude_models.opus=claude-opus-9-9\n";
 const CONFIG = ".config/ay/config.yaml";
 const INVENTORY = ".local/share/ay-shipyard/manifest.tsv";
 
@@ -134,7 +134,7 @@ describe("the ay config after ay login", () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain("config.yaml.new");
     expect(sb.read(CONFIG)).toBe(edited);
-    expect(sb.read(CONFIG + ".new")).toContain("opus: claude-opus-5-6");
+    expect(sb.read(CONFIG + ".new")).toContain("opus: claude-opus-9-9");
   });
 
   test("a hand edit of the plain claude profile is an edit, not a login", () => {
@@ -152,7 +152,7 @@ describe("the ay config after ay login", () => {
     const r = sb.run(args(sb, NEW_MODELS));
     expect(r.code).toBe(0);
     expect(sb.exists(CONFIG + ".new")).toBe(false);
-    expect(sb.read(CONFIG)).toContain("opus: claude-opus-5-6");
+    expect(sb.read(CONFIG)).toContain("opus: claude-opus-9-9");
     // and the core is recorded, so a login after that is tolerated
     ayLogin(sb);
     expect(sb.run(args(sb, NEW_MODELS)).out).toContain("nothing to do");

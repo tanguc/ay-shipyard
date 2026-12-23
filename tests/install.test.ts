@@ -82,12 +82,15 @@ describe("fresh install", () => {
     expect(kick).toBeGreaterThan(boot);
   });
 
-  test("client key is printed once with how to use it and never logged", () => {
+  test("the client key is never printed or logged, and the last line is the next command", () => {
     const sb = box();
     const r = sb.run(gwArgs(sb));
     const key = sb.clientKey();
-    expect(r.out).toContain(`ANTHROPIC_AUTH_TOKEN=${key}`);
-    expect(r.out).toContain(`ANTHROPIC_BASE_URL=http://127.0.0.1:${sb.port}`);
+    expect(r.all).not.toContain(key);
+    expect(r.out).not.toContain("ANTHROPIC_");
+    expect(r.out.trimEnd().split("\n").pop()).toBe(`Next: sign in to a provider with: ${sb.h(".local/bin/ay-gateway")} -config ${sb.h(".config/ay-gateway/config.yaml")} -claude-login`);
+    // the gateway writes its logs 0644
+    expect(statSync(sb.h("Library/Logs/ay-gateway")).mode & 0o777).toBe(0o700);
     const log = sb.read("Library/Logs/ay-shipyard/install.log");
     expect(log.length).toBeGreaterThan(0);
     expect(log).not.toContain(key);

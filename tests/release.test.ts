@@ -83,32 +83,32 @@ function onTty(sb: Sandbox, args: string[], prompt: string, answer: string, extr
 }
 
 describe("release mode, whole stack", () => {
-  test("the default set is every component with a release, under com.tanguc labels", async () => {
+  test("the default set is every component with a release but logbook, under com.tanguc labels", async () => {
     const sb = box();
     const r = sb.run(inst(sb, manifest(sb)));
     expect(r.code).toBe(0);
-    for (const b of ["ay-gateway", "ay", "archive-write", "archive-send", "archive-usage"]) {
+    for (const b of ["ay-gateway", "ay"]) {
       expect(fileMode(sb.h(`.local/bin/${b}`))).toBe("755");
     }
     expect(fileMode(sb.h(`${ARCH}/account-scope.dylib`))).toBe("644");
-    expect(sb.exists(`${ARCH}/archive.dylib`)).toBe(true);
+    expect(sb.exists(`${ARCH}/archive.dylib`)).toBe(false);
+    expect(sb.exists(".local/bin/archive-write")).toBe(false);
     expect(existsSync(join(sb.apps, "AyBar.app/Contents/Info.plist"))).toBe(true);
-    expect(sb.run(["status"]).out).toMatch(/components: gateway,bulkhead,logbook,ay,aybar\s*$/m);
-    // logbook stays unconfigured without a receiver, so only the gateway runs
+    expect(sb.run(["status"]).out).toMatch(/components: gateway,bulkhead,ay,aybar\s*$/m);
     expect(sb.loadedJobs()).toEqual(["com.tanguc.ay-gateway"]);
     expect(sb.exists("Library/LaunchAgents/com.tanguc.ay-gateway.plist")).toBe(true);
     const cfg = sb.read(".config/ay-gateway/config.yaml");
     expect(cfg).toContain("account-scope:\n      enabled: false");
-    expect(cfg).toContain("archive:\n      enabled: false");
     expect(await sb.models(sb.clientKey())).toBe(200);
     expect(r.out).toContain('"Open Anyway"');
-    expect(r.out).toContain("Keychain");
-    expect(r.out).toContain("--logbook-receiver");
+    // short: the sign-in command is the last thing it says
+    expect(r.out.split("\n").length).toBeLessThan(35);
+    expect(r.out.trimEnd().split("\n").pop()).toBe(`After sign-in, run: ${sb.h(".local/bin/ay")}`);
     expect(sb.callsOf("xattr").some((l) => /[\t ]-\w*d/.test(l))).toBe(false);
     expect(sb.callsOf("sudo")).toEqual([]);
     expect(sb.callsOf("gh")).toEqual([]);
     const curl = sb.callsOf("curl").join("\n");
-    for (const a of ["ay-bulkhead_0.1.0_darwin_aarch64.tar.gz", "ay-logbook_0.1.0_darwin_aarch64.tar.gz", "ay_0.1.0_darwin_aarch64.tar.gz", "AyBar_0.1.0_darwin_universal.zip", "ay-bulkhead/v0.1.0/compat.txt"]) {
+    for (const a of ["ay-bulkhead_0.1.0_darwin_aarch64.tar.gz", "ay_0.1.0_darwin_aarch64.tar.gz", "AyBar_0.1.0_darwin_universal.zip", "ay-bulkhead/v0.1.0/compat.txt"]) {
       expect(curl).toContain(a);
     }
     const state = sb.read(".local/share/ay-shipyard/state");
@@ -146,21 +146,80 @@ describe("release mode, whole stack", () => {
     expect(sb.loadedJobs()).toEqual([]);
   });
 
+  test("--logbook-receiver adds the logbook to the default set", () => {
+    const sb = box();
+    expect(sb.run(inst(sb, manifest(sb), "--logbook-receiver", "archive@192.0.2.10")).code).toBe(0);
+    expect(sb.run(["status"]).out).toMatch(/components: gateway,bulkhead,logbook,ay,aybar\s*$/m);
+    expect(sb.loadedJobs()).toContain("com.tanguc.ay-logbook-sender");
+  });
+
+  test("an install that has the logbook keeps it and upgrades it without naming it", () => {
+    const sb = box();
+    expect(sb.run(inst(sb, manifest(sb), "--components", "gateway,logbook")).code).toBe(0);
+    const next = rel.component("logbook", "0.1.9", { gateway: "0.2.0" });
+    const spec = { ...fullSpec(), logbook: { version: "0.1.9", shas: next, gateway: "0.2.0" } };
+    expect(sb.run(inst(sb, manifest(sb, spec, "m2.txt"))).code).toBe(0);
+    expect(sb.exists(`${ARCH}/archive.dylib`)).toBe(true);
+    expect(sb.read(".local/share/ay-shipyard/state")).toContain("logbook.version=0.1.9");
+  });
+
+  test("uninstall quits the AyBar it installed, and purge takes AyBar's own files", async () => {
+    const sb = box();
+    const before = sb.snapshot();
+    expect(sb.run(inst(sb, manifest(sb))).code).toBe(0);
+    mkdirSync(sb.h("Library/Logs/AyBar"), { recursive: true });
+    writeFileSync(sb.h("Library/Logs/AyBar/AyBar.log"), "x\n");
+    for (const f of ["settings.json", "status.json"]) writeFileSync(sb.h(`.aybar/${f}`), "{}\n");
+    const mine = Bun.spawn(["/bin/sleep", "60"]);
+    const theirs = Bun.spawn(["/bin/sleep", "60"]);
+    // what ps shows: the installed app, and an AyBar of another folder (paths may hold spaces)
+    const exe = "AyBar.app/Contents/MacOS/AyBar";
+    writeFileSync(join(sb.state, "ps.out"), `${mine.pid} ${join(sb.apps, exe)}\n  ${theirs.pid} /Volumes/some disk/${exe}\n`);
+    const u = sb.run(["uninstall", "--yes", "--purge"]);
+    expect(u.code).toBe(0);
+    expect(u.out).toContain("quit AyBar");
+    await mine.exited;
+    expect(mine.signalCode).toBe("SIGTERM");
+    expect(theirs.exitCode).toBe(null);
+    theirs.kill();
+    expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
+  });
+
+  test("purge leaves AyBar's files when ~/.aybar was there before", () => {
+    const sb = box();
+    mkdirSync(sb.h(".aybar"), { mode: 0o700 });
+    writeFileSync(sb.h(".aybar/settings.json"), "{}\n");
+    expect(sb.run(inst(sb, manifest(sb), "--components", "gateway,ay,aybar")).code).toBe(0);
+    mkdirSync(sb.h("Library/Logs/AyBar"), { recursive: true });
+    writeFileSync(sb.h("Library/Logs/AyBar/AyBar.log"), "x\n");
+    expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);
+    expect(sb.exists(".aybar/settings.json")).toBe(true);
+    expect(sb.exists("Library/Logs/AyBar/AyBar.log")).toBe(true);
+  });
+
+  test("a dry run does not say a gateway answers", () => {
+    const sb = box();
+    const r = sb.run(inst(sb, manifest(sb), "--dry-run"));
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain("gateway answers");
+  });
+
   test("with a receiver the logbook agents start and the Local Network prompt is explained", () => {
     const sb = box();
     const r = sb.run(inst(sb, manifest(sb), "--components", "gateway,logbook", "--logbook-receiver", "archive@192.0.2.10"));
     expect(r.code).toBe(0);
     expect(sb.loadedJobs().sort()).toEqual(["com.tanguc.ay-gateway", "com.tanguc.ay-logbook-sender", "com.tanguc.ay-logbook-writer"]);
-    expect(r.out).toContain("Local Network");
+    expect(r.out).toContain("may use your local network");
     expect(sb.read(".config/ay-gateway/config.yaml")).toContain("archive:\n      enabled: true");
   });
 
-  test("a dry run downloads nothing and lists every component", () => {
+  test("a dry run downloads nothing and lists every default component", () => {
     const sb = box();
     const before = sb.snapshot();
     const r = sb.run(inst(sb, manifest(sb), "--dry-run"));
     expect(r.code).toBe(0);
-    for (const c of ["gateway 0.2.0", "bulkhead 0.1.0", "logbook 0.1.0", "ay 0.1.0", "aybar 0.1.0"]) expect(r.out).toContain(`download ${c}`);
+    for (const c of ["gateway 0.2.0", "bulkhead 0.1.0", "ay 0.1.0", "aybar 0.1.0"]) expect(r.out).toContain(`download ${c}`);
+    expect(r.out).not.toContain("logbook");
     expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
     expect(sb.callsOf("curl")).toEqual([]);
   });
@@ -342,7 +401,7 @@ describe("private ay", () => {
     expect(r.out).toContain("skipping ay, it is in the private repository");
     expect(sb.exists(".local/bin/ay")).toBe(false);
     expect(sb.exists(".local/bin/ay-gateway")).toBe(true);
-    expect(sb.run(["status"]).out).toMatch(/components: gateway,bulkhead,logbook,aybar\s*$/m);
+    expect(sb.run(["status"]).out).toMatch(/components: gateway,bulkhead,aybar\s*$/m);
   });
 
   test("a token that can't read the release fails before any change", () => {

@@ -291,15 +291,15 @@ describe("ay-logbook", () => {
     expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
     const left = diffSnapshots(before, sb.snapshot()).map((d) => d.split(":")[0]);
     for (const p of left) {
-      expect(p.startsWith(".config") || p.startsWith(".local/share/llm-archive") || p === ".local/share" || p === ".local").toBe(true);
+      expect(p.startsWith(".config") || p.startsWith(".local/share/llm-archive") || p.startsWith(".local/share/ay-shipyard") || p === ".local/share" || p === ".local").toBe(true);
     }
     expect(left).toContain(".config/ay/config.yaml");
     expect(existsSync(join(sb.apps, "AyBar.app"))).toBe(false);
     expect(sb.loadedJobs()).toEqual([]);
     expect(sb.run(build(sb, src, ALL, "--logbook-receiver", "archive@192.0.2.10")).code).toBe(0);
     expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);
-    // ~/.config survived the first uninstall, so the second run did not create it
-    expect(diffSnapshots(before, sb.snapshot())).toEqual([".config: (absent) -> dir 755"]);
+    // ~/.config survived the first uninstall, and the kept list says it is ours
+    expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
   });
 });
 
@@ -312,7 +312,7 @@ describe("ay CLI", () => {
     expect(cfg).toContain(`url: http://127.0.0.1:${sb.port}`);
     expect(cfg).toContain(`config: ${sb.h(".config/ay-gateway/config.yaml")}`);
     expect(cfg).toContain(`binary: ${sb.h(".local/bin/ay-gateway")}`);
-    expect(cfg).toContain("opus: claude-opus-5-5");
+    expect(cfg).toContain("opus: claude-opus-5-6");
   });
 });
 
