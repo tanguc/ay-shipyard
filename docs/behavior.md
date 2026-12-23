@@ -52,6 +52,29 @@ A second run with nothing new downloads nothing, restarts nothing, rewrites noth
 
 A new binary is copied to a temp file in the target directory and renamed over the old one. The previous version is kept in `~/.local/share/ay-shipyard/backups/prev/`. The gateway is restarted (`launchctl kickstart -k`) and must answer `GET /v1/models` with the client key within 20 seconds. If it doesn't, every file the run replaced or added is restored, the state file goes back to what it was, the gateway is restarted again and the run exits 1.
 
+## Automatic updates
+
+`ay` looks for a new version every hour and starts `install.sh install --unattended` in the background when there is one. That run updates what is installed from a release and older than the version in the manifest. It never adds, removes or downgrades a part, never touches one built from a checkout, and never asks, uses sudo or opens a browser. What it does goes to the install log.
+
+- `ay` is replaced at any time. Open sessions keep the old file.
+- The gateway and its plugins change together, and only when nobody uses the gateway: no request in its log for 10 minutes, no open connection from the gateway to a provider, and no byte moved in 60 seconds on the connections to it. The last rule is there because an open Claude Code window can keep its connection for minutes after its last answer. Lists that tools fetch by themselves (models, usage limits, the management API) and the connections of ay-bar don't count. It looks before the download, before the first change and right before the restart.
+- An `ay` that needs a newer gateway (`ay.min_gateway` in the manifest) waits with it.
+- ay-bar waits with the gateway, and while its window or panel is open. It opens again behind your other windows. In a folder you can't write to it stays as it is.
+
+Everything the run can change is copied to `~/.local/share/ay-shipyard/auto-undo` first. When the new gateway doesn't answer, or `ay doctor` passed before and fails after, everything goes back and the versions go to `~/.local/share/ay-shipyard/auto-skip`, one `component version` per line, and aren't tried again. A gateway and its plugins are tried again as soon as one of them has a newer version. A run that is stopped puts everything back too. After a run that was killed, the next `install`, `uninstall` or `restore` does that before anything else.
+
+`~/.local/share/ay-shipyard/auto-result` says how the last run ended:
+
+| Line | Value |
+| --- | --- |
+| `at` | when, in unix seconds |
+| `status` | `updated`, `nothing`, `busy` (try again later), `needs-user` (`ay upgrade` can do it), `rolled-back` or `failed` |
+| `updated` | `component old new`, separated by commas |
+| `waiting` | components that have a newer version and were not updated |
+| `reason` | one word: `in-use`, `window-open`, `locked`, `download`, `interrupted`, `not-writable`, `stopped`, `no-service`, `changed-files`, `not-ours`, `port-in-use`, `skipped`, `compat`, `macos`, `health`, `doctor`, `checksum`, `download-invalid`, `undo` or `install` |
+
+Only one run of the installer works at a time, for each home. A run by hand waits for another one and says so. The lock is a file in the temporary folder of your user with the number and start time of the run, so one that was killed doesn't block the next.
+
 ## Downloads
 
 Every archive's SHA-256 must match both the release's `checksums.txt` and the pin in the manifest; on a mismatch nothing is installed. A plugin's `compat.txt` must name the gateway being installed. Everything is downloaded, verified, unpacked and built in a temp directory before the first file in your home changes. Archives (tar.gz and zip) with absolute or `..` paths are refused, binaries must be Mach-O files for this CPU, and ay-bar must carry the bundle id `com.tanguc.aybar`. Every component is a plain download from its public GitHub release, and a GitHub token in your environment is not used. Only `https://` and `file://` URLs are followed. Quarantine flags are left as they are (see [approvals.md](approvals.md)). Release binaries are ad-hoc signed by their own release jobs; binaries and dylibs built locally are ad-hoc signed by the installer (`codesign -s - --force`). The installer checks the CPU (arm64 or x86_64, and installs the arm64 build when the shell runs under Rosetta) and the minimum macOS version per component; a default component this Mac is too old for (ay-bar needs macOS 15) is skipped with a note.
@@ -121,6 +144,7 @@ At runtime ay-gateway creates `~/.ay-gateway/kv.db`, shadow copies of loaded plu
 
 Uninstall stops the agents, removes every file in the state manifest (newest first), restores backups of files it had taken over, removes the rc block (see [PATH](#path-and-shell-functions) for when its `PATH` line stays) and the directories it created once they are empty, then deletes its own state and log.
 
+- An `ay` that has `ay mcp uninstall` runs it first, for at most a minute, so no dead server entry stays in Claude Code or Codex. Another server called ay is left alone.
 - A file changed since install is kept and reported, and the state manifest stays so a later `uninstall --force` can finish. A recorded `ay-*` link that is no longer a link to `ay` counts as changed.
 - When the `ay` it removes is the one it installed, the `ay-*` links `ay login` made after the install go too: symlinks in the bin dir whose target is `ay` (or the path of that `ay`). Regular files and links to anything else stay.
 - ay-bar is quit before its app is removed, only when it runs from the installed path. An `AyBar.app` from an earlier ay-shipyard is removed the same way.

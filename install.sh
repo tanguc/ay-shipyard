@@ -92,6 +92,8 @@ ay.asset=ay_{version}_darwin_{arch}.tar.gz
 ay.sha256.aarch64=59d86ed92fd67b5a1df6e3454f04ae8acd5f78aac90de54555291d0adc262492
 ay.sha256.amd64=02f06d58e6342a74ac707942add6ef89d26d5c3e32854a7eeb05837d390603e2
 ay.min_macos=12.0
+# set by hand when an ay needs a newer gateway: the oldest one it works with
+ay.min_gateway=
 ay.claude_models.opus=claude-opus-5-6
 ay.claude_models.sonnet=claude-sonnet-5-6
 ay.claude_models.haiku=claude-haiku-5-5
@@ -149,6 +151,9 @@ usage: install.sh [install|uninstall|restore|status|doctor] [options]
   --no-telemetry         send no install statistics or error reports, on later
                          runs and from ay too (AY_TELEMETRY=0 or DO_NOT_TRACK=1
                          turn them off while they are set)
+  --unattended           what ay runs to update itself: only newer versions of what is
+                         installed, the gateway only while nobody uses it, no
+                         questions; the result is in ~/.local/share/ay-shipyard
   --verbose              with an older setup in the way, list every file
   -h, --help             this help
 EOF
@@ -159,6 +164,7 @@ EOF
 LOG_FILE=""
 LOG_OPEN=0
 LOG_BUF=""
+ERR_TEXT=""
 STEP="start"
 
 log_line() {
@@ -273,6 +279,7 @@ err() {
 	unpend
 	[ "$PRETTY" = 0 ] || mark failed >&2
 	printf 'error: %s\n' "$*" >&2
+	ERR_TEXT="$*"
 	log_line "error: $*"
 }
 
@@ -592,6 +599,7 @@ NEW_MGMT_KEY=0
 NO_SERVICE=0
 ADOPT=0
 REPLACE_OLD=0
+UNATTENDED=0
 VERBOSE=0
 FORCE=0
 PURGE=0
@@ -655,6 +663,7 @@ parse_args() {
 		--adopt) ADOPT=1 ;;
 		--replace-old) REPLACE_OLD=1 ;;
 		--verbose) VERBOSE=1 ;;
+		--unattended) UNATTENDED=1 ;;
 		--force) FORCE=1 ;;
 		--purge) PURGE=1 ;;
 		--use-sudo) USE_SUDO=1 ;;
@@ -703,6 +712,13 @@ parse_args() {
 	if [ "$PURGE" = 1 ] && [ "$CMD" != uninstall ]; then
 		printf 'error: --purge only applies to uninstall\n' >&2
 		exit 2
+	fi
+	if [ "$UNATTENDED" = 1 ]; then
+		if [ "$CMD" != install ] || [ "$USE_SUDO$FORCE$ADOPT$REPLACE_OLD$PURGE$DRY_RUN$ASK_PERMISSIONS$NEW_MGMT_KEY" != 00000000 ] || [ -n "$LOGIN_PROVIDER$SRC_DIR$SRC_OVERRIDES" ] || [ "$SOURCE" = build ]; then
+			printf 'error: --unattended only updates what is installed; it takes no other command, and none of --use-sudo, --force, --adopt, --replace-old, --purge, --dry-run, --login, --ask-permissions, --new-management-key and the options for checkouts\n' >&2
+			exit 2
+		fi
+		YES=1 NO_LOGIN=1 NO_CLAUDE_CODE=1 MODIFY_RC=0
 	fi
 	if [ "$REPLACE_OLD" = 1 ] && [ "$CMD" != install ]; then
 		printf 'error: --replace-old only applies to install\n' >&2
@@ -812,9 +828,14 @@ MACOS=""
 on_exit() {
 	local code=$? p
 	trap - EXIT
+	# an automatic update puts things back first: it may have a minute only
+	if [ "$UNATTENDED" = 1 ] && [ -n "$STATE_DIR" ] && [ "$code" != 2 ]; then
+		auto_exit "$code"
+		case "$AUTO_STATUS" in updated | nothing) code=0 ;; busy | needs-user) code=75 ;; *) code=1 ;; esac
+	fi
 	telemetry_send "$code" || true
 	case "$code" in
-	0 | 2 | 3) ;;
+	0 | 2 | 3 | 75) ;;
 	130)
 		unpend
 		if [ "$OLD_ACTIVE" = 0 ] && [ "$LOG_OPEN" = 1 ] && [ "$CMD" = install ] && [ "$STEP" != "done" ]; then
@@ -826,7 +847,7 @@ on_exit() {
 		log_line "stopped (exit $code)"
 		if [ "$LOG_OPEN" = 1 ] && [ "$CMD" = install ] && [ "$OLD_ACTIVE" = 0 ]; then
 			printf 'log: %s\n' "$LOG_FILE" >&2
-			printf 'what was installed so far is listed in %s; "install.sh uninstall" removes it\n' "$INVENTORY" >&2
+			[ "$UNATTENDED" = 1 ] || printf 'what was installed so far is listed in %s; "install.sh uninstall" removes it\n' "$INVENTORY" >&2
 		fi
 		;;
 	esac
@@ -843,6 +864,7 @@ on_exit() {
 	if [ -n "$TMP_ROOT" ] && [ -d "$TMP_ROOT" ]; then
 		rm -rf "$TMP_ROOT"
 	fi
+	lock_drop
 	exit "$code"
 }
 
@@ -864,6 +886,9 @@ init_paths() {
 	BACKUP_DIR="$STATE_DIR/backups"
 	KEPT_FILE="$STATE_DIR/kept.tsv"
 	REPLACED_DIR="$STATE_DIR/replaced"
+	AUTO_UNDO="$STATE_DIR/auto-undo"
+	AUTO_RESULT="$STATE_DIR/auto-result"
+	AUTO_SKIP="$STATE_DIR/auto-skip"
 	LOG_DIR="$HOME/Library/Logs/ay-shipyard"
 	LOG_FILE="$LOG_DIR/install.log"
 
@@ -950,6 +975,8 @@ init_runtime() {
 	: >"$LOG_BUF"
 	trap on_exit EXIT
 	trap 'exit 130' INT TERM
+	# a logout; at a terminal the shell ends the run by itself
+	[ "$UNATTENDED" = 0 ] || trap 'exit 130' HUP
 }
 
 detect_platform() {
@@ -1317,6 +1344,8 @@ has no release assets and no source checkout
 does not look like the
 is on an external volume; its spill and queue
 existing files ay-shipyard will not touch
+another run of the installer
+ay doctor passed before
 changed since ay-shipyard installed it
 exists and was not installed by ay-shipyard
 exists and was not written by ay-shipyard
@@ -1455,6 +1484,9 @@ telemetry_send_error() {
 telemetry_send() {
 	local result step=""
 	telemetry_on || return 0
+	# an automatic update that had nothing to do, or not now, is no event: it comes
+	# back every hour
+	if [ "$UNATTENDED" = 1 ] && { [ "$1" = 75 ] || { [ "$1" = 0 ] && [ "$AUTO_STATUS" != updated ]; }; }; then return 0; fi
 	case "$1" in
 	0) result=ok ;;
 	2 | 130) return 0 ;;
@@ -2274,7 +2306,7 @@ plan_components() {
 
 plan_install() {
 	local c
-	old_decide
+	[ "$UNATTENDED" = 1 ] || old_decide
 	plan_components
 	if is_external "$HOME"; then
 		warn "HOME is on an external volume; LaunchAgents may be denied access to it at login"
@@ -2312,7 +2344,8 @@ download() {
 	fi
 	log_line "download $url"
 	rm -f "$out.part"
-	if ! curl -fsSL --proto '=https,file' --proto-redir '=https' --retry 2 -o "$out.part" "$url"; then
+	# nobody is there to stop a download that hangs
+	if ! curl -fsSL --proto '=https,file' --proto-redir '=https' --retry 2 --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$out.part" "$url"; then
 		rm -f "$out.part"
 		die "download failed (interrupted or not found): $url"
 	fi
@@ -4273,7 +4306,7 @@ apply_gateway_service() {
 		rebaseline_gateway_config
 		return 0
 	fi
-	if [ "$GW_WAS_INSTALLED" = 1 ] && [ -n "$ROLLBACK" ]; then
+	if [ "$UNATTENDED" = 0 ] && [ "$GW_WAS_INSTALLED" = 1 ] && [ -n "$ROLLBACK" ]; then
 		rollback_gateway
 	fi
 	die "the gateway does not answer on port $PORT; see $GW_LOG_DIR/gateway.err.log and run 'install.sh doctor'"
@@ -4492,6 +4525,44 @@ LINKS
 
 # uninstall: the ay this removes leaves behind the ay-* links ay login made after
 # the install; remove those too, never another file
+# ay_limited SECONDS AY ARGS...: runs an ay whose output goes to the log only, and
+# stops it after that time
+ay_limited() {
+	local max=$(($1 * 4)) pid n=0 rc=0 out=/dev/null
+	shift
+	[ "$LOG_OPEN" = 0 ] || out=$LOG_FILE
+	AY_CONFIG="$AY_CONFIG" "$@" </dev/null >>"$out" 2>&1 &
+	pid=$!
+	while kill -0 "$pid" 2>/dev/null; do
+		if [ "$n" -ge "$max" ]; then
+			kill -9 "$pid" 2>/dev/null || true
+			log_line "took too long: ay $2"
+			break
+		fi
+		sleep 0.25
+		n=$((n + 1))
+	done
+	wait "$pid" 2>/dev/null || rc=$?
+	return "$rc"
+}
+
+# remove_ay_mcp AY: an ay that goes away takes its entry out of Claude Code and
+# Codex, where a server that cannot start would stay behind. ay itself leaves any
+# other server called ay alone. An older setup keeps its entry when it is replaced: the
+# new ay is at the same place
+remove_ay_mcp() {
+	local out
+	[ -x "$1" ] || return 0
+	out=$(AY_CONFIG="$AY_CONFIG" "$1" help </dev/null 2>/dev/null || true)
+	grep -q 'mcp .*uninstall' <<<"$out" || return 0
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "run ay mcp uninstall"
+		return 0
+	fi
+	log_line "ay mcp uninstall"
+	ay_limited "${AY_SHIPYARD_MCP_LIMIT:-60}" "$1" mcp uninstall || log_line "ay mcp uninstall failed; its entry in Claude Code or Codex may stay"
+}
+
 remove_ay_links() {
 	local entry f
 	entry=$(inv_get "$BIN_DIR/ay") || return 0
@@ -4500,6 +4571,7 @@ remove_ay_links() {
 	if [ -e "$BIN_DIR/ay" ] && [ "$(any_sha "$BIN_DIR/ay")" != "$(printf '%s' "$entry" | cut -f3)" ] && [ "$FORCE" != 1 ]; then
 		return 0
 	fi
+	remove_ay_mcp "$BIN_DIR/ay"
 	while IFS= read -r f; do
 		[ -n "$f" ] || continue
 		inv_get "$f" >/dev/null && continue
@@ -4589,6 +4661,9 @@ reopen_aybar() {
 	AYBAR_REOPEN=0
 	if [ "$DRY_RUN" = 1 ]; then
 		dry "open $app"
+	elif [ "$UNATTENDED" = 1 ]; then
+		# behind the other windows
+		if open -g "$app" >/dev/null 2>&1; then rm -f "$AUTO_UNDO.done/reopen"; fi
 	elif open "$app" >/dev/null 2>&1; then
 		AYBAR_INSTALLED=0
 		say "opened $app again"
@@ -5512,6 +5587,606 @@ finish_pretty() {
 	AY_CONFIG="$AY_CONFIG" "$ay" setup end "$@" </dev/tty || login_hint
 }
 
+# --- one run at a time ------------------------------------------------------
+# A file with the pid and the start time of the run that has it, outside the
+# state folder because a first install has none. The start time tells a run that
+# was killed from another process that got its number.
+
+LOCK=""
+LOCK_HELD=0
+
+proc_start() {
+	LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/ *$//' || true
+}
+
+# lock_owner_runs FILE
+lock_owner_runs() {
+	local pid start
+	[ -f "$1" ] && read -r pid start <"$1" || return 1
+	case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+	kill -0 "$pid" 2>/dev/null && [ "$(proc_start "$pid")" = "$start" ]
+}
+
+lock_try() {
+	local mine="$LOCK.$$" old="$LOCK.old.$$" rc=1
+	rm -f "$mine"
+	(umask 077 && printf '%s %s\n' "$$" "$(proc_start "$$")" >"$mine") || die "cannot write $mine"
+	if ! ln "$mine" "$LOCK" 2>/dev/null && [ -e "$LOCK" ] && ! lock_owner_runs "$LOCK"; then
+		# left by a run that was killed. Two runs can see that at once: whoever moves
+		# a lock that is in use by now puts it back
+		if mv "$LOCK" "$old" 2>/dev/null; then
+			if lock_owner_runs "$old"; then ln "$old" "$LOCK" 2>/dev/null || true; fi
+			rm -f "$old"
+		fi
+		ln "$mine" "$LOCK" 2>/dev/null || true
+	fi
+	if [ "$LOCK" -ef "$mine" ]; then rc=0 LOCK_HELD=1; fi
+	rm -f "$mine"
+	return "$rc"
+}
+
+lock_take() {
+	local dir n=0 max=${AY_SHIPYARD_LOCK_WAIT:-180}
+	# the same folder in a terminal, in a job and over ssh, and only ours
+	dir=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
+	[ -d "$dir" ] && [ -w "$dir" ] || dir=${TMPDIR:-/tmp}
+	LOCK="${dir%/}/ay-shipyard-$(printf '%s' "$HOME" | shasum -a 256 | cut -c1-16).lock"
+	lock_try && return 0
+	[ "$UNATTENDED" = 0 ] || auto_end busy locked
+	tell "Another install or update of AyStack is running. Waiting for it to finish..."
+	while [ "$n" -lt "$max" ]; do
+		sleep 1
+		n=$((n + 1))
+		if lock_try; then return 0; fi
+	done
+	refuse "another run of the installer has not finished; try again in a few minutes"
+}
+
+# shellcheck disable=SC2329 # runs from the EXIT trap
+lock_drop() {
+	[ "$LOCK_HELD" = 0 ] || rm -f "$LOCK"
+	LOCK_HELD=0
+}
+
+# --- automatic updates ------------------------------------------------------
+# install --unattended, started by ay in the background. It only brings what is
+# installed to a newer version: ay at any time, the gateway and its plugins while
+# nobody uses them, ay-bar while its window is closed. auto-undo holds everything
+# such a run can change, copied before the first change. A run that fails puts it
+# back; one that is killed leaves it to the next run, whichever that is.
+#   auto-undo/files.tsv   NUMBER PATH, the copy is files/NUMBER
+#   auto-undo/inventory, state
+#   auto-undo/restarted (the pid the gateway had), aliases, reopen (the ay-bar to
+#   open again)
+
+AUTO_STATUS=""
+AUTO_REASON=""
+AUTO_UPDATED=""
+AUTO_WAITING=""
+# the first thing that keeps a part back decides: needs-user before busy before nothing
+AUTO_KEPT=""
+AUTO_ACTIVE=0
+AUTO_BAD=""
+
+# auto_wait COMPONENTS nothing|busy|needs-user REASON
+auto_wait() {
+	local c
+	for c in $(printf '%s' "$1" | tr ',' ' '); do
+		contains_word "$AUTO_WAITING" "$c" || AUTO_WAITING="${AUTO_WAITING:+$AUTO_WAITING,}$c"
+	done
+	log_line "not now: $(shown "$1") ($3)"
+	case "$AUTO_KEPT-$2" in
+	-* | nothing-busy | nothing-needs-user | busy-needs-user) AUTO_KEPT=$2 AUTO_REASON=$3 ;;
+	esac
+}
+
+auto_write_result() {
+	local tmp="$AUTO_RESULT.tmp.$$"
+	# without the folder there is no install to say anything about
+	[ -d "$STATE_DIR" ] || return 0
+	if [ "$LOG_OPEN" = 0 ] && [ -d "$LOG_DIR" ]; then
+		cat "$TMP_ROOT/log.buf" >>"$LOG_FILE" 2>/dev/null || true
+		LOG_OPEN=1
+	fi
+	(umask 077 && printf 'at=%s\nstatus=%s\nupdated=%s\nwaiting=%s\nreason=%s\n' "$(date +%s)" "$AUTO_STATUS" \
+		"$AUTO_UPDATED" "$(shown "$AUTO_WAITING")" "$AUTO_REASON" >"$tmp") || return 0
+	mv -f "$tmp" "$AUTO_RESULT" || true
+}
+
+# auto_end STATUS REASON: writes the result and leaves with its exit code
+auto_end() {
+	AUTO_STATUS=$1 AUTO_REASON=$2
+	log_line "automatic update: $1${2:+ ($2)}"
+	auto_write_result
+	case "$1" in
+	updated | nothing) exit 0 ;;
+	busy | needs-user) exit 75 ;;
+	esac
+	exit 1
+}
+
+# the parts of LIST that are ours, come from a release and have a newer one
+auto_newer() {
+	local c have new out=""
+	have=$(state_get components)
+	for c in $(printf '%s' "$1" | tr ',' ' '); do
+		if ! contains_word "$have" "$c" || [ "$(state_get "$c.source")" != release ] || ! has_release "$c"; then continue; fi
+		# an install under another prefix is not this one
+		case $c in
+		gateway) inv_get "$BIN_DIR/ay-gateway" >/dev/null || continue ;;
+		ay) inv_get "$BIN_DIR/ay" >/dev/null || continue ;;
+		esac
+		new=$(mf_get "$c.version")
+		if [ -z "$new" ] || version_ge "$(state_get "$c.version")" "$new"; then continue; fi
+		out="${out:+$out,}$c"
+	done
+	printf '%s' "$out"
+}
+
+# all of LIST went wrong before; one newer part is worth another try
+auto_skipped() {
+	local c
+	[ -f "$AUTO_SKIP" ] || return 1
+	for c in $(printf '%s' "$1" | tr ',' ' '); do
+		grep -qxF "$(shown "$c") $(mf_get "$c.version")" "$AUTO_SKIP" || return 1
+	done
+	return 0
+}
+
+# auto_probe LIST: what the plan has against updating LIST, as "STATUS REASON"
+auto_probe() {
+	(
+		LOG_BUF="" COMPONENTS=$1 plan_components >/dev/null 2>&1
+		case "$PREFLIGHT_ERRORS" in
+		'') ;;
+		*"needs macOS"*) echo "nothing macos"; exit 0 ;;
+		*) echo "nothing compat"; exit 0 ;;
+		esac
+		if [ "$AYBAR_STUCK" = 1 ]; then echo "nothing not-writable"; exit 0; fi
+		# needs-user is only for what ay upgrade can do and this run cannot: sudo for
+		# a --prefix outside the home
+		case "$CONFLICTS" in
+		'') [ -z "$SKIP_COMPONENTS" ] || echo "nothing not-ours" ;;
+		*"changed since"*) echo "nothing changed-files" ;;
+		*"was not "*"by ay-shipyard"*) echo "nothing not-ours" ;;
+		*"is already in use"*) echo "nothing port-in-use" ;;
+		*"is in your home but not writable"*) echo "nothing not-writable" ;;
+		*"pass --use-sudo"*) if [ "$1" = aybar ]; then echo "nothing not-writable"; else echo "needs-user not-writable"; fi ;;
+		*"is not writable"*) echo "nothing not-writable" ;;
+		*) echo "nothing not-ours" ;;
+		esac
+	)
+}
+
+# the time of the last request that was not one of the lists and checks tools
+# fetch by themselves, in seconds; 0 when the log has none
+last_request() {
+	local f="$GW_LOG_DIR/gateway.out.log" d ts
+	if [ "$(old_yaml "$GW_CONFIG" - logging-to-file)" = true ]; then
+		f=""
+		for d in "$GW_LOG_DIR/logs/main.log" "$AUTH_DIR/logs/main.log"; do
+			if [ -f "$d" ] && { [ -z "$f" ] || [ "$d" -nt "$f" ]; }; then f=$d; fi
+		done
+	fi
+	# without a log nobody can tell, so it counts as in use
+	if [ -z "$f" ] || [ ! -r "$f" ]; then date +%s; return 0; fi
+	# in a log that is all other lines, the first one it still shows stands in
+	ts=$(tail -c 2000000 "$f" 2>/dev/null | LC_ALL=C awk -v whole="$([ "$(stat -f %z "$f")" -le 2000000 ] && echo 1 || echo 0)" '
+		!/^\[[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9:]+\]/ { next }
+		!first { first = substr($0, 2, 19) }
+		/\| (GET|POST|PUT|PATCH|DELETE) +"\// {
+			if ($0 ~ /"\/(v[0-9]+\/management|healthz)/ || $0 ~ /"\/v1\/(models|claude\/usage)["?\/]/) next
+			last = substr($0, 2, 19)
+		}
+		END { print (last != "" || whole == 1) ? last : first }')
+	[ -n "$ts" ] || { echo 0; return 0; }
+	date -j -f '%Y-%m-%d %H:%M:%S' "$ts" +%s 2>/dev/null || date +%s
+}
+
+requests_lately() {
+	[ $(($(date +%s) - $(last_request))) -lt 600 ]
+}
+
+# a request in work keeps a connection from the gateway to its provider open; when
+# nobody asks anything the gateway closes them after a while
+gateway_calls_out() {
+	[ -n "$(lsof -nP -a -p "$1" -iTCP -sTCP:ESTABLISHED 2>/dev/null | awk -v p=":$PORT->" 'NR > 1 && index($9, p) == 0')" ]
+}
+
+# the ports of the programs connected to the gateway, without ay-bar, which only
+# reads limits
+gateway_clients() {
+	lsof -nP -iTCP:"$PORT" -sTCP:ESTABLISHED 2>/dev/null | awk -v gw="$1" -v p=":$PORT" '
+		NR == 1 { next }
+		{ n = split($9, e, "->"); if (n != 2) next }
+		$2 == gw { sub(/.*:/, "", e[2]); there[e[2]] = 1; next }
+		$1 ~ /^(AyBar|ay-bar)/ { sub(/.*:/, "", e[1]); bar[e[1]] = 1 }
+		END { for (c in there) if (!(c in bar)) print c }' | sort
+}
+
+# the byte counts of the connections of these ports; fails when one is missing
+gateway_bytes() {
+	netstat -anvb -p tcp 2>/dev/null | awk -v p=".$PORT" -v list="$(printf '%s' "$1" | tr '\n' ' ')" '
+		BEGIN { n = split(list, l, " "); for (i = 1; i <= n; i++) want[l[i]] = 1 }
+		$6 == "ESTABLISHED" && substr($4, length($4) - length(p) + 1) == p {
+			c = $5; sub(/.*\./, "", c)
+			if (c in want && $7 ~ /^[0-9]+$/ && $8 ~ /^[0-9]+$/) { print c, $7, $8; delete want[c] }
+		}
+		END { for (c in want) exit 1 }' | sort
+}
+
+# gateway_idle PID WAIT: nobody uses the gateway. An open Claude Code window keeps
+# its connection for minutes after its last answer, so a connection alone does not
+# count: it does when a byte moves in WAIT seconds or the gateway calls a provider
+gateway_idle() {
+	local pid=$1 clients before after
+	if requests_lately || gateway_calls_out "$pid"; then return 1; fi
+	[ "$2" != 0 ] || return 0
+	clients=$(gateway_clients "$pid")
+	[ -n "$clients" ] || return 0
+	before=$(gateway_bytes "$clients") || return 1
+	sleep "$2"
+	if requests_lately || gateway_calls_out "$pid"; then return 1; fi
+	clients=$(gateway_clients "$pid")
+	[ -n "$clients" ] || return 0
+	after=$(gateway_bytes "$clients") || return 1
+	# a connection that went is fine, a new one or a moved byte is not
+	[ -z "$(printf '%s\n' "$after" | grep -vxF "$before" || true)" ]
+}
+
+# whether ay-bar shows a window or its panel; no when that cannot be told. The
+# menu bar icon itself is never this high
+aybar_open() {
+	local pids out
+	pids=$(app_pids "$1")
+	[ -n "$pids" ] || return 1
+	# shellcheck disable=SC2086
+	out=$(osascript -l JavaScript -e '
+		ObjC.import("CoreGraphics");
+		ObjC.bindFunction("CFMakeCollectable", ["id", ["void *"]]);
+		function run(pids) {
+			const all = ObjC.deepUnwrap($.CFMakeCollectable($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)));
+			return all.some(w => pids.includes(String(w.kCGWindowOwnerPID)) && w.kCGWindowBounds.Height > 60) ? "open" : "closed";
+		}' $pids 2>/dev/null </dev/null || true)
+	[ "$out" = open ]
+}
+
+# ay doctor asks the gateway for lists only, never a model
+auto_doctor() {
+	[ -x "$BIN_DIR/ay" ] || return 0
+	ay_limited 30 "$BIN_DIR/ay" doctor
+}
+
+auto_copy() {
+	# a clone costs no space; the volume may not know them
+	cp -cRp "$1" "$2" 2>/dev/null || { rm -rf "$2"; cp -Rp "$1" "$2"; }
+}
+
+# copies all this run can change, then makes the copy count with one rename
+auto_snapshot() {
+	local tmp="$AUTO_UNDO.tmp" n=0 kind path sha origin backup comp class extra
+	rm -rf "$tmp"
+	(umask 077 && mkdir -p "$tmp/files") || die "cannot create $tmp"
+	if ! cp -p "$INVENTORY" "$tmp/inventory" || ! cp -p "$STATE_FILE" "$tmp/state"; then die "cannot copy $INVENTORY"; fi
+	: >"$tmp/files.tsv"
+	while IFS=$'\t' read -r kind path sha origin backup comp class extra; do
+		case "$kind-$class" in dir-* | rcblock-* | *-telemetry) continue ;; esac
+		case "$class" in config | agent) ;; *) contains_word "$COMPONENTS" "$comp" || continue ;; esac
+		there "$path" || continue
+		n=$((n + 1))
+		auto_copy "$path" "$tmp/files/$n" || die "cannot copy $path"
+		printf '%s\t%s\n' "$n" "$path" >>"$tmp/files.tsv"
+	done <"$INVENTORY"
+	rm -rf "$AUTO_UNDO"
+	mv "$tmp" "$AUTO_UNDO" || die "cannot create $AUTO_UNDO"
+}
+
+# puts back what differs from the copy. Also runs after a kill, so each step can
+# be done twice; the copy goes last. Returns 1 when something did not work
+# shellcheck disable=SC2329 # also runs from the EXIT trap
+auto_undo() {
+	local kind path sha origin backup comp class extra n line rc=0 gw=0 plist="$AGENTS_DIR/$GW_LABEL.plist" new="$AUTO_UNDO/new.$$" key
+	[ -f "$AUTO_UNDO/inventory" ] || { rm -rf "$AUTO_UNDO"; return 0; }
+	log_line "putting back what the update changed"
+	awk -F'\t' 'NR == FNR { had[$2] = 1; next } !($2 in had) { l[++n] = $0 } END { while (n) print l[n--] }' "$AUTO_UNDO/inventory" "$INVENTORY" >"$new"
+	while IFS=$'\t' read -r kind path sha origin backup comp class extra; do
+		if [ "$kind" = dir ]; then rmdir "$path" 2>/dev/null || true; else safe_rm_rf "$path" || true; fi
+	done <"$new"
+	while IFS=$'\t' read -r n path; do
+		# halves of a file that a kill left next to it
+		rm -rf "${path%/*}/.ay-shipyard-tmp."*".${path##*/}" "$path.ay-shipyard-old."*
+		there "$AUTO_UNDO/files/$n" || continue
+		line=$(awk -F'\t' -v p="$path" '$2 == p' "$AUTO_UNDO/inventory")
+		if there "$path"; then
+			if [ -L "$path" ] && [ -L "$AUTO_UNDO/files/$n" ]; then
+				[ "$(readlink "$path")" != "$(readlink "$AUTO_UNDO/files/$n")" ] || continue
+			elif [ "$(any_sha "$path")" = "$(any_sha "$AUTO_UNDO/files/$n")" ]; then
+				continue
+			# a config the run did not write was changed by you or ay meanwhile
+			elif [ "$(printf '%s' "$line" | cut -f7)" = config ] && [ "$(inv_get "$path" || true)" = "$line" ]; then
+				continue
+			fi
+		fi
+		rm -rf "$path.ay-shipyard-rb"
+		if ! auto_copy "$AUTO_UNDO/files/$n" "$path.ay-shipyard-rb"; then rc=1; continue; fi
+		[ ! -d "$path" ] || [ -L "$path" ] || rm -rf "$path"
+		mv -f "$path.ay-shipyard-rb" "$path" || rc=1
+		log_line "put back $path"
+		case "$(printf '%s' "$line" | cut -f6)" in gateway | bulkhead | logbook) gw=1 ;; esac
+	done <"$AUTO_UNDO/files.tsv"
+	if [ "$rc" != 0 ]; then
+		err "cannot restore everything; the copies are in $AUTO_UNDO"
+		return 1
+	fi
+	cp -p "$AUTO_UNDO/state" "$STATE_FILE.tmp.$$" && mv -f "$STATE_FILE.tmp.$$" "$STATE_FILE"
+	cp -p "$AUTO_UNDO/inventory" "$INVENTORY.tmp.$$" && mv -f "$INVENTORY.tmp.$$" "$INVENTORY"
+	if [ -f "$AUTO_UNDO/restarted" ] && inv_get "$plist" >/dev/null; then
+		if [ "$gw" = 1 ] || ! agent_loaded "$GW_LABEL"; then
+			launchctl_bootout "$GW_LABEL"
+			# launchd can take a moment to let go of the old one
+			for n in 1 2 3 4 5; do
+				if launchctl bootstrap "gui/$UID_NUM" "$plist" </dev/null >/dev/null 2>&1; then break; fi
+				sleep 1
+			done
+			launchctl kickstart "gui/$UID_NUM/$GW_LABEL" </dev/null >/dev/null 2>&1 || true
+		fi
+		key=$(first_client_key "$GW_CONFIG")
+		if [ -s "$AUTO_UNDO/restarted" ] && ! health_check "$key"; then
+			rc=1
+			err "the previous version does not answer either; see $GW_LOG_DIR"
+		fi
+	fi
+	# the sign-ins get the model names of the ay that is back
+	if [ -f "$AUTO_UNDO/aliases" ] && [ -x "$BIN_DIR/ay" ]; then
+		AY_CONFIG="$AY_CONFIG" "$BIN_DIR/ay" fix-aliases >>"$LOG_FILE" 2>&1 </dev/null || true
+	fi
+	auto_reopen "$AUTO_UNDO"
+	rm -rf "$AUTO_UNDO"
+	return "$rc"
+}
+
+# opens the ay-bar the run closed, behind the other windows
+auto_reopen() {
+	local app
+	[ -f "$1/reopen" ] || return 0
+	app=$(cat "$1/reopen")
+	[ -d "$app" ] || app=$AYBAR_DEST
+	if [ -d "$app" ] && [ -z "$(app_pids "$app")" ]; then open -g "$app" >/dev/null 2>&1 || true; fi
+	rm -f "$1/reopen"
+	AYBAR_REOPEN=0
+}
+
+# what a run that was killed left behind, before anything else
+auto_recover() {
+	local rc=0
+	rm -rf "$AUTO_UNDO.tmp"
+	if [ -d "$AUTO_UNDO.done" ]; then
+		auto_reopen "$AUTO_UNDO.done"
+		rm -rf "$AUTO_UNDO.done"
+	fi
+	[ -d "$AUTO_UNDO" ] || return 0
+	[ "$UNATTENDED" = 1 ] || tell "The last automatic update was cut off. Putting back what it changed..."
+	LOG_OPEN=1
+	step "remove leftovers"
+	auto_undo || rc=$?
+	LOG_OPEN=0
+	# the folder that is still there has the only good copies
+	[ ! -d "$AUTO_UNDO" ] || die "cannot restore what the last automatic update changed; the copies are in $AUTO_UNDO"
+}
+
+# from the EXIT trap: whatever ended the run, the result says it
+# shellcheck disable=SC2329 # runs from the EXIT trap
+auto_exit() {
+	local code=$1 undone=0 c error=$ERR_TEXT
+	[ -z "$AUTO_STATUS" ] || return 0
+	set +e
+	trap '' INT TERM HUP
+	log_line "stopped (exit $code)"
+	# the report is about this error, not about one while putting back
+	[ -n "$LAST_ERROR" ] || LAST_ERROR=$error
+	if [ "$AUTO_ACTIVE" = 1 ]; then
+		AUTO_ACTIVE=0
+		undone=1
+		auto_undo || undone=2
+	fi
+	AUTO_UPDATED=""
+	if [ -n "$AUTO_BAD" ] && [ "$undone" != 0 ] && [ "$code" != 130 ]; then
+		# not again: this version did not work here
+		AUTO_STATUS=rolled-back
+		for c in $(printf '%s' "$COMPONENTS" | tr ',' ' '); do
+			case "$AUTO_BAD-$c" in health-ay | *-aybar) continue ;; esac
+			grep -qxF "$(shown "$c") $(mf_get "$c.version")" "$AUTO_SKIP" 2>/dev/null || printf '%s %s\n' "$(shown "$c")" "$(mf_get "$c.version")" >>"$AUTO_SKIP"
+		done
+		AUTO_REASON=$AUTO_BAD
+	else
+		AUTO_STATUS=failed
+		case "$code-$STEP-$error" in
+		130-*) AUTO_STATUS=busy AUTO_REASON=interrupted ;;
+		*"download failed"*) AUTO_STATUS=busy AUTO_REASON=download ;;
+		*-fetch*"checksum"*) AUTO_REASON=checksum ;;
+		*-fetch*) AUTO_REASON=download-invalid ;;
+		*) AUTO_REASON=install ;;
+		esac
+	fi
+	[ "$undone" != 2 ] || AUTO_STATUS=failed AUTO_REASON=undo
+	log_line "automatic update: $AUTO_STATUS ($AUTO_REASON)"
+	auto_write_result
+}
+
+auto_fetch() {
+	local c
+	STAGE="$TMP_ROOT/stage"
+	mkdir -p "$STAGE"
+	for c in $(printf '%s' "$COMPONENTS" | tr ',' ' '); do
+		case $c in
+		gateway) fetch_gateway ;;
+		bulkhead) fetch_bulkhead ;;
+		logbook) fetch_logbook ;;
+		ay) fetch_ay ;;
+		aybar) fetch_aybar ;;
+		esac
+	done
+}
+
+# auto_drop LIST: these stay as they are in this run
+auto_drop() {
+	local c out=""
+	for c in $(printf '%s' "$COMPONENTS" | tr ',' ' '); do
+		contains_word "$1" "$c" || out="${out:+$out,}$c"
+	done
+	COMPONENTS=$out
+}
+
+# the gateway cannot change now: with it wait its plugins, ay-bar, and an ay that
+# needs the newer one
+auto_drop_gateway() {
+	local min
+	auto_wait "$AUTO_GW" "$1" "$2"
+	auto_drop "$AUTO_GW"
+	AUTO_GW=""
+	if contains_word "$COMPONENTS" aybar; then auto_wait aybar "$1" "$2"; auto_drop aybar; fi
+	min=$(mf_get ay.min_gateway)
+	if contains_word "$COMPONENTS" ay && [ -n "$min" ] && [ -n "$(state_get gateway.version)" ] && ! version_ge "$(state_get gateway.version)" "$min"; then
+		auto_wait ay "$1" "$2"
+		auto_drop ay
+	fi
+}
+
+auto_finish_kept() {
+	[ -z "$COMPONENTS" ] || return 0
+	auto_end "${AUTO_KEPT:-nothing}" "$AUTO_REASON"
+}
+
+cmd_unattended() {
+	local c list out was="" healthy=0 pid="" wait=${AY_SHIPYARD_IDLE_WAIT:-60}
+	step "preflight"
+	detect_platform
+	resolve_components
+	DEFAULTED=0
+	COMPONENTS=$(auto_newer "$COMPONENTS")
+	AUTO_GW=""
+	for c in gateway bulkhead logbook; do contains_word "$COMPONENTS" "$c" && AUTO_GW="${AUTO_GW:+$AUTO_GW,}$c"; done
+	auto_finish_kept
+	if [ -n "$AUTO_GW" ]; then
+		if auto_skipped "$AUTO_GW"; then
+			auto_drop_gateway nothing skipped
+		else
+			out=$(auto_probe "$AUTO_GW")
+			if [ -n "$out" ]; then
+				auto_drop_gateway "${out% *}" "${out#* }"
+			elif [ "$NO_SERVICE" = 1 ] || ! inv_get "$AGENTS_DIR/$GW_LABEL.plist" >/dev/null; then
+				# somebody else starts it, so nobody here can restart it
+				NO_SERVICE=1
+				! port_busy || auto_drop_gateway needs-user no-service
+			elif ! agent_loaded "$GW_LABEL"; then
+				auto_drop_gateway needs-user stopped
+			else
+				pid=$(launchd_field "$GW_LABEL" pid)
+				# a first look, so a gateway in use costs no download
+				[ -z "$pid" ] || gateway_idle "$pid" 0 || auto_drop_gateway busy in-use
+			fi
+		fi
+	fi
+	if contains_word "$COMPONENTS" ay; then
+		out=$(mf_get ay.min_gateway)
+		if [ -n "$out" ] && [ -n "$(state_get gateway.version)" ] && ! contains_word "$COMPONENTS" gateway && ! version_ge "$(state_get gateway.version)" "$out"; then
+			auto_wait ay nothing compat
+			auto_drop ay
+		fi
+	fi
+	for c in ay aybar; do
+		contains_word "$COMPONENTS" "$c" || continue
+		if auto_skipped "$c"; then out="nothing skipped"; else out=$(auto_probe "$c"); fi
+		if [ -n "$out" ]; then
+			auto_wait "$c" "${out% *}" "${out#* }"
+			auto_drop "$c"
+		fi
+	done
+	auto_finish_kept
+	plan_install
+	if contains_word "$COMPONENTS" aybar && { aybar_open "$AYBAR_DEST" || { [ -n "$AYBAR_OLD" ] && aybar_open "$AYBAR_OLD"; }; }; then
+		auto_wait aybar busy window-open
+		auto_drop aybar
+		auto_finish_kept
+	fi
+	auto_fetch
+	open_log
+	INV_READY=1
+	telemetry_ensure_id
+	telemetry_keep_off
+	step "health check"
+	if auto_doctor; then healthy=1; fi
+	if [ -n "$AUTO_GW" ] && [ -n "$pid" ] && ! gateway_idle "$pid" "$wait"; then
+		auto_drop_gateway busy in-use
+		auto_finish_kept
+	fi
+	for c in $(printf '%s' "$COMPONENTS" | tr ',' ' '); do was="$was $c=$(state_get "$c.version")"; done
+	ROLLBACK=""
+	auto_snapshot
+	AUTO_ACTIVE=1
+
+	if [ -n "$AUTO_GW" ]; then
+		for c in $(printf '%s' "$AUTO_GW" | tr ',' ' '); do
+			case $c in
+			gateway) apply_gateway ;;
+			bulkhead) apply_bulkhead ;;
+			logbook) apply_logbook ;;
+			esac
+		done
+		apply_gateway_config
+		if [ -n "$pid" ] && ! gateway_idle "$pid" 0; then
+			# somebody came back: the old one runs on, with its files
+			auto_undo || die "cannot restore the gateway files"
+			auto_drop_gateway busy in-use
+			AUTO_ACTIVE=0
+			auto_finish_kept
+			auto_snapshot
+			AUTO_ACTIVE=1
+		else
+			printf '%s' "$pid" >"$AUTO_UNDO/restarted"
+			AUTO_BAD=health
+			apply_gateway_service
+			AUTO_BAD=""
+		fi
+	fi
+	if contains_word "$COMPONENTS" ay; then
+		apply_ay
+		: >"$AUTO_UNDO/aliases"
+	fi
+	refresh_aliases
+	if [ "$healthy" = 1 ] && [ "$COMPONENTS" != aybar ]; then
+		step "health check"
+		# the plugins take a moment to register
+		if ! auto_doctor && { sleep 3; ! auto_doctor; } && { sleep 5; ! auto_doctor; }; then
+			AUTO_BAD=doctor
+			die "ay doctor passed before the update and fails after it"
+		fi
+	fi
+	if contains_word "$COMPONENTS" aybar; then
+		for c in "$AYBAR_DEST" "$AYBAR_OLD"; do
+			if [ -n "$c" ] && [ -n "$(app_pids "$c")" ]; then printf '%s\n' "$c" >"$AUTO_UNDO/reopen"; fi
+		done
+		apply_aybar
+	fi
+	state_set telemetry_file 1
+	for c in $was; do
+		contains_word "$COMPONENTS" "${c%%=*}" || continue
+		list="$(shown "${c%%=*}") ${c#*=} $(state_get "${c%%=*}.version")"
+		AUTO_UPDATED="${AUTO_UPDATED:+$AUTO_UPDATED,}$list"
+		log_line "updated $list"
+	done
+	mv "$AUTO_UNDO" "$AUTO_UNDO.done" || die "cannot move $AUTO_UNDO"
+	AUTO_ACTIVE=0
+	AUTO_STATUS=updated
+	auto_write_result
+	finish_aybar
+	auto_reopen "$AUTO_UNDO.done"
+	rm -rf "$AUTO_UNDO.done"
+	STEP="done"
+	auto_end updated "$AUTO_REASON"
+}
+AUTO_GW=""
+
 # --- uninstall --------------------------------------------------------------
 
 KEPT=""
@@ -5786,7 +6461,9 @@ EOF2
 	if [ "$PURGE" = 1 ] && [ "$had_ay" = 1 ]; then
 		# what ay notes about its own failures and the reports it sent
 		rm -f "$HOME/Library/Caches/ay/claude-version.json" "$HOME/Library/Caches/ay/errors.jsonl" \
-			"$HOME/Library/Caches/ay/install.sh" "$HOME/Library/Caches/ay/newest.json" "$AY_CONFIG_DIR/report-state.json"
+			"$HOME/Library/Caches/ay/install.sh" "$HOME/Library/Caches/ay/newest.json" "$AY_CONFIG_DIR/report-state.json" \
+			"$HOME/Library/Caches/ay/install-auto.sh" "$HOME/Library/Caches/ay/update.stamp" "$HOME/Library/Caches/ay/update.lock" \
+			"$AY_CONFIG_DIR/update-state.json" "$AY_CONFIG_DIR/update-said.json"
 		rmdir "$HOME/Library/Caches/ay" 2>/dev/null || true
 		if [ -d "$HOME/Library/Caches/ay" ]; then keep_note "$HOME/Library/Caches/ay (holds files that are not from ay)"; fi
 	fi
@@ -5848,7 +6525,7 @@ EOF2
 
 	# our own state and log go last, then every directory we created that is now empty
 	LOG_OPEN=0
-	rm -f "$LOG_FILE" "$INVENTORY" "$STATE_FILE"
+	rm -f "$LOG_FILE" "$INVENTORY" "$STATE_FILE" "$AUTO_RESULT" "$AUTO_SKIP"
 	rm -rf "$BACKUP_DIR"
 	if [ "$PURGE" != 1 ]; then
 		# credentials, data or logs that stay need the record as much as the configs
@@ -6081,11 +6758,16 @@ main() {
 	if [ "$LOGIN_PROVIDER" = antigravity ]; then
 		! missing=$(gemini_missing) || refuse "--login gemini needs your own Google OAuth client: set $missing"
 	fi
+	case "$CMD-$DRY_RUN" in install-0 | uninstall-0 | restore-0)
+		lock_take
+		auto_recover
+		;;
+	esac
 	telemetry_past_opt_out
 	telemetry_on && telemetry_snapshot
 	detect_platform
 	case "$CMD" in
-	install) cmd_install ;;
+	install) if [ "$UNATTENDED" = 1 ]; then cmd_unattended; else cmd_install; fi ;;
 	uninstall) cmd_uninstall ;;
 	restore) cmd_restore ;;
 	status) cmd_status ;;

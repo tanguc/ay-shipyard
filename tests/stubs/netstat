@@ -1,0 +1,6 @@
+#!/bin/bash
+# the real one only for the port of a sandbox
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+if [ "${STUB_LSOF_LIVE:-}" = 1 ]; then exec /usr/sbin/netstat "$@"; fi
+exit 1

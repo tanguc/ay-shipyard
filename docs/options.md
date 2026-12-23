@@ -31,6 +31,7 @@ install.sh [install|uninstall|restore|status|doctor] [options]
 | `--no-service` | write no LaunchAgents; the gateway is started by you |
 | `--adopt` | take over files of an install ay-shipyard didn't make, after backing them up |
 | `--replace-old` | move an older AyStack that ay-shipyard didn't make to a backup, install the new one and keep the sign-ins (see [behavior.md](behavior.md#replacing-an-older-setup)); not together with `--adopt` |
+| `--unattended` | what `ay` runs in the background to update itself: only newer versions of what is installed, no question, no sudo (see [behavior.md](behavior.md#automatic-updates)). Refuses to run with `--use-sudo`, `--force`, `--adopt`, `--replace-old`, `--purge`, `--dry-run`, `--login` and the options for checkouts |
 | `--verbose` | when an older setup is in the way, list every file |
 | `--force` | replace or remove files ay-shipyard wrote that were changed since |
 | `--purge` | uninstall also removes configs, credentials and data |
@@ -38,7 +39,7 @@ install.sh [install|uninstall|restore|status|doctor] [options]
 | `--allow-root` | run as root anyway |
 | `--no-telemetry` | send no install statistics and no error reports. An install also writes `~/.config/ay/no-telemetry`, so later runs without the option and `ay` send nothing either, until you delete that file (see [Telemetry](../README.md#telemetry)) |
 
-Exit codes: 0 done, 1 failed while changing things (the state manifest lists what is there, `uninstall` removes it), 2 usage error, 3 refused before changing anything.
+Exit codes: 0 done, 1 failed while changing things (the state manifest lists what is there, `uninstall` removes it), 2 usage error, 3 refused before changing anything. `--unattended` exits with 0 when it updated something or there was nothing to update, 75 when it could not now, 1 when it failed or went back.
 
 ## Environment variables
 
@@ -46,5 +47,8 @@ Exit codes: 0 done, 1 failed while changing things (the state manifest lists wha
 | --- | --- | --- |
 | `AY_TELEMETRY`, `DO_NOT_TRACK` | unset | `AY_TELEMETRY=0` or `DO_NOT_TRACK=1` turns the install statistics and the [error reports](../README.md#error-reports) off while it is set (see [Telemetry](../README.md#telemetry)) |
 | `AY_SHIPYARD_HEALTH_TIMEOUT` | `20` | seconds to wait for the gateway to answer `/v1/models` |
+| `AY_SHIPYARD_LOCK_WAIT` | `180` | seconds a run waits for another one to finish |
+| `AY_SHIPYARD_IDLE_WAIT` | `60` | seconds `--unattended` watches open connections before it restarts the gateway |
+| `AY_SHIPYARD_MCP_LIMIT` | `60` | seconds `ay mcp uninstall` may take during an uninstall |
 | `AY_SHIPYARD_APPLICATIONS_DIR` | `/Applications` | where ay-bar goes when writable |
 | `AY_SHIPYARD_LABEL_PREFIX` | `com.tanguc.` | LaunchAgent label prefix of a fresh install |

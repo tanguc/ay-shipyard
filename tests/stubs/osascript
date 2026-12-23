@@ -1,0 +1,6 @@
+#!/bin/bash
+# never looks at the real windows: prints $STUB_OSASCRIPT, or fails without it
+. "$(dirname "$0")/_lib.sh"
+stub_log "osascript"
+[ -n "${STUB_OSASCRIPT:-}" ] || exit 1
+printf '%s\n' "$STUB_OSASCRIPT"

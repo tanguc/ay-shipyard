@@ -202,6 +202,31 @@ func tool() {
 	if filepath.Base(os.Args[0]) == "ay" && len(os.Args) > 1 && os.Args[1] == "links" {
 		links()
 	}
+	// ay mcp uninstall, known to the ay the test says so for
+	if mode := os.Getenv("FAKE_AY_MCP"); mode != "" && filepath.Base(os.Args[0]) == "ay" && len(os.Args) > 1 {
+		switch strings.Join(os.Args[1:], " ") {
+		case "help":
+			fmt.Println("  mcp install|uninstall           give Claude Code and Codex ay's tools")
+			os.Exit(0)
+		case "mcp uninstall":
+			if f, err := os.OpenFile(os.Getenv("STUB_LOG"), os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+				fmt.Fprintf(f, "ay\tmcp uninstall %s\n", Version)
+				f.Close()
+			}
+			if mode == "hang" {
+				select {}
+			}
+			os.Exit(1)
+		}
+	}
+	// ay doctor finds something wrong with the versions in $FAKE_AY_DOCTOR_FAILS
+	if filepath.Base(os.Args[0]) == "ay" && len(os.Args) > 1 && os.Args[1] == "doctor" {
+		for _, v := range strings.Fields(os.Getenv("FAKE_AY_DOCTOR_FAILS")) {
+			if v == Version {
+				os.Exit(1)
+			}
+		}
+	}
 	fmt.Printf("fake tool %s\n", Version)
 	for _, a := range os.Args[1:] {
 		if a == "--config" {
