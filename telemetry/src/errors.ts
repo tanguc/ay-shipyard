@@ -108,9 +108,10 @@ export function validateErrorsBody(raw: string): ErrorReport | string {
 // here has to stay linear: a run of characters is entered at its first one only
 // (the lookbehinds), and no repeat holds another repeat
 
-// a path in a home, temp or volume folder, up to a space or punctuation
+// a path in a home, temp or volume folder, up to a space or punctuation; <x> is
+// a part the sender hid
 const PRIVATE_PATH =
-  /(?:file:\/\/)?(?:(?:\/private)?\/(?:Users|home|Volumes|tmp|var\/(?:folders|root|tmp))(?=\/|\s|$)|(?<![\w~])~(?=\/)|\$\{?HOME\}?)(?:\\.|[^\s"'`<>:;,()[\]{}\\])*/gi;
+  /(?:file:\/\/)?(?:(?:\/private)?\/(?:Users|home|Volumes|tmp|var\/(?:folders|root|tmp))(?=\/|\s|$)|(?<![\w~])~(?=\/)|\$\{?HOME\}?)(?:\\.|<x>|[^\s"'`<>:;,()[\]{}\\])*/gi;
 // inside quotes the closing quote ends the path
 const QUOTED_PATH = /(["'`])(?:file:\/\/)?(?:(?:\/private)?\/(?:Users|home|Volumes|tmp|var\/(?:folders|root|tmp))|~|\$\{?HOME\}?)\/.*?(?:\1|$)/gi;
 
