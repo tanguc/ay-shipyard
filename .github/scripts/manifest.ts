@@ -164,6 +164,14 @@ export class FixtureSource implements Source {
   }
 }
 
+// max_version=0.5 takes every 0.5.x and stops at 0.6: the suite runs on
+// stand-ins, so nothing else notices a component install.sh does not know yet
+export function tooNew(text: string, comp: string, version: string): boolean {
+  const max = get(text, `${comp}.max_version`);
+  if (!/^\d+\.\d+$/.test(max)) throw new Error(`${comp}.max_version is not MAJOR.MINOR: "${max}"`);
+  return cmpVersion(version.split(/[.-]/).slice(0, 2).join("."), max) > 0;
+}
+
 type Found = { comp: string; version: string; shas: Record<string, string>; gateway?: string; asset?: string };
 
 export type CascadeResult = { text: string; changes: string[]; warnings: string[] };
@@ -174,6 +182,8 @@ async function inspect(text: string, comp: string, src: Source): Promise<Found |
   const rel = await src.latest(s);
   if (!rel) return null;
   const version = rel.tag.replace(/^v/, "");
+  if (tooNew(text, comp, version))
+    return `${comp}: ${version} is out, but this installer is only known to work up to ${get(text, `${comp}.max_version`)}.x; kept as is. Test it, then raise ${comp}.max_version`;
   if (!rel.assets.includes("checksums.txt")) return `${comp}: ${s} ${rel.tag} has no checksums.txt, kept as is`;
   const sums = parseChecksums(await src.file(s, rel.tag, "checksums.txt"));
   // a release that renames its files: take the new name when the old one is gone
@@ -226,17 +236,19 @@ export async function cascade(text: string, src: Source): Promise<CascadeResult>
   }
 
   // plugins only work in the gateway they were built against, so the gateway moves
-  // only when every plugin with a release has caught up with it. Until then the
+  // only when every plugin with a release has caught up with it. One whose new
+  // release was turned down above counts with the release it stays on. Until then the
   // gateway stays and only plugins built for the current one are taken.
   const current = get(text, "gateway.version");
   const gw = found.get("gateway");
   let target = current;
   if (gw) {
-    const lagging = PLUGINS.filter((p) => found.has(p) && found.get(p)!.gateway !== gw.version);
+    const builtFor = (p: string) => found.get(p)?.gateway ?? (get(text, `${p}.release`) === "none" ? gw.version : get(text, `${p}.gateway`));
+    const lagging = PLUGINS.filter((p) => builtFor(p) !== gw.version);
     if (lagging.length === 0) target = gw.version;
     else
       warnings.push(
-        `gateway: ${gw.version} is out but ${lagging.map((p) => `${p} is built for ${found.get(p)!.gateway}`).join(", ")}; staying on ${current}`,
+        `gateway: ${gw.version} is out but ${lagging.map((p) => `${p} is built for ${builtFor(p)}`).join(", ")}; staying on ${current}`,
       );
   }
   if (gw && target !== gw.version) found.delete("gateway");

@@ -19,6 +19,8 @@ embedded_manifest() {
 # nothing else; tests check that both stay identical. The manifest cascade rewrites
 # the release, version, sha256 and gateway lines from each component's latest
 # release, so every component lists all of them, empty when release=none.
+# max_version is set by hand: the newest MAJOR.MINOR this installer was tested
+# with. The cascade never goes past it.
 manifest_version=1
 
 # install statistics (README: Telemetry); empty sends nothing
@@ -27,6 +29,7 @@ telemetry.url=https://ay-telemetry.driftops.cloud/v1/install
 # ay-gateway
 gateway.release=github
 gateway.version=0.5.1
+gateway.max_version=0.5
 gateway.repo=https://github.com/tanguc/ay-gateway
 gateway.src_name=ay-gateway
 gateway.release_base=https://github.com/tanguc/ay-gateway/releases/download
@@ -39,6 +42,7 @@ gateway.port=8317
 # ay-bulkhead: gateway plugin account-scope; gateway= is the gateway it was built for
 bulkhead.release=github
 bulkhead.version=0.2.4
+bulkhead.max_version=0.2
 bulkhead.repo=https://github.com/tanguc/ay-bulkhead
 bulkhead.src_name=ay-bulkhead
 bulkhead.release_base=https://github.com/tanguc/ay-bulkhead/releases/download
@@ -51,6 +55,7 @@ bulkhead.min_macos=12.0
 # ay-logbook: gateway plugin archive plus writer, sender and usage tools
 logbook.release=github
 logbook.version=0.1.6
+logbook.max_version=0.1
 logbook.repo=https://github.com/tanguc/ay-logbook
 logbook.src_name=ay-logbook
 logbook.release_base=https://github.com/tanguc/ay-logbook/releases/download
@@ -65,6 +70,7 @@ logbook.min_macos=12.0
 # cascade makes it the asset when it moves to that release
 aybar.release=github
 aybar.version=0.4.1
+aybar.max_version=0.5
 aybar.repo=https://github.com/tanguc/ay-bar
 aybar.src_name=ay-bar
 aybar.release_base=https://github.com/tanguc/ay-bar/releases/download
@@ -78,6 +84,7 @@ aybar.min_macos=15.0
 # ay CLI
 ay.release=github
 ay.version=0.10.0
+ay.max_version=0.11
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
 ay.release_base=https://github.com/tanguc/ay/releases/download

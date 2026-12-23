@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { assetName, cascade, commitMessage, embed, embedded, FixtureSource, get, set } from "../.github/scripts/manifest";
+import { assetName, cascade, commitMessage, COMPONENTS, embed, embedded, FixtureSource, get, set, tooNew } from "../.github/scripts/manifest";
 
 const ROOT = resolve(import.meta.dir, "..");
 const SCRIPT = join(ROOT, ".github/scripts/manifest.ts");
@@ -22,8 +22,7 @@ function tmp(): string {
 
 // a manifest with every component at release=none except the gateway at version gw
 function base(gw = "0.2.0"): string {
-  // ay stands in for a private component; the shipped manifest has none
-  let t = `${readFileSync(join(ROOT, "manifest.txt"), "utf8")}ay.private=1\n`;
+  let t = readFileSync(join(ROOT, "manifest.txt"), "utf8");
   t = set(t, "gateway.version", gw);
   t = set(t, "gateway.sha256.aarch64", "a".repeat(64));
   t = set(t, "gateway.sha256.amd64", "b".repeat(64));
@@ -34,6 +33,7 @@ function base(gw = "0.2.0"): string {
     if (c === "bulkhead" || c === "logbook") t = set(t, `${c}.gateway`, "");
   }
   t = set(t, "aybar.asset", "AyBar_{version}_darwin_{arch}.zip");
+  for (const c of COMPONENTS) t = set(t, `${c}.max_version`, "0.5");
   return t;
 }
 
@@ -132,6 +132,34 @@ describe("manifest cascade", () => {
     expect(get(r.text, "bulkhead.release")).toBe("none");
     expect(r.warnings.join("\n")).toContain("lacks ay_0.1.0_darwin_amd64.tar.gz");
     expect(r.warnings.join("\n")).toContain("ay-bulkhead v0.1.0 has no compat.txt");
+  });
+
+  test("a release newer than the installer knows is left out, patches of a known one are not", async () => {
+    const f = tmp();
+    release(f, "ay", "v0.6.0");
+    release(f, "ay-bar", "v0.5.12");
+    const r = await cascade(base(), new FixtureSource(f));
+    expect(r.changes).toEqual(["aybar 0.5.12 (new)"]);
+    expect(r.warnings.join("\n")).toContain("ay: 0.6.0 is out, but this installer is only known to work up to 0.5.x");
+    const t = set(base(), "ay.max_version", "0.10");
+    for (const [v, no] of [["0.9.9", false], ["0.10.3", false], ["0.11.0", true], ["1.0.0", true]] as const) expect(tooNew(t, "ay", v)).toBe(no);
+    expect(() => tooNew(set(t, "ay.max_version", ""), "ay", "0.1.0")).toThrow();
+  });
+
+  test("the gateway waits for a plugin whose new release was turned down", async () => {
+    const f = tmp();
+    release(f, "ay-gateway", "v0.3.0");
+    release(f, "ay-bulkhead", "v0.6.0", { compat: "0.3.0" });
+    let t = set(base("0.2.0"), "bulkhead.release", "github");
+    t = set(set(t, "bulkhead.version", "0.5.0"), "bulkhead.gateway", "0.2.0");
+    const r = await cascade(t, new FixtureSource(f));
+    expect(r.changes).toEqual([]);
+    expect(r.warnings.join("\n")).toContain("bulkhead is built for 0.2.0; staying on 0.2.0");
+  });
+
+  test("the shipped manifest is within its own limits", () => {
+    const mf = readFileSync(join(ROOT, "manifest.txt"), "utf8");
+    for (const c of COMPONENTS) expect(tooNew(mf, c, get(mf, `${c}.version`))).toBe(false);
   });
 
   test("nothing new changes nothing", async () => {
