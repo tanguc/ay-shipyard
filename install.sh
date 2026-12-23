@@ -133,8 +133,8 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --host HOST            with --login copilot: the GitHub the account is on,
                          github.com or your company's, such as acme.ghe.com
   --no-claude-code       do not ask about Claude Code, nor install or update it
-  --ask-permissions      make Claude Code ask before it runs commands or edits files;
-                         goes into a new ay config only (default: it does not ask)
+  --ask-permissions      start Claude Code in its own permission mode; goes into
+                         a new ay config only (default: its prompts are off)
   --new-management-key   make a new gateway management key when its file is missing
   --no-service           do not write or load LaunchAgents
   --adopt                take over an existing install not made by ay-shipyard
@@ -181,6 +181,33 @@ tell() {
 	unpend
 	printf '%s\n' "$*"
 	log_line "$*"
+}
+
+# notice TEXT: something changed or stays that the user has to know. The plain run
+# says it where it happens, the short one after its component lines
+NOTICES=""
+notice() {
+	if [ "$PRETTY" = 1 ]; then
+		NOTICES="${NOTICES}$*
+"
+		log_line "$*"
+	else
+		say "$*"
+	fi
+}
+
+flush_notices() {
+	local line cols
+	[ -n "$NOTICES" ] || return 0
+	unpend
+	cols=$(stty size </dev/tty 2>/dev/null | cut -d' ' -f2)
+	case "$cols" in '' | *[!0-9]* | ? | 0*) cols=80 ;; esac
+	printf '\n'
+	printf '%s' "$NOTICES" | while IFS= read -r line; do
+		mark attention
+		printf '%s\n' "$line" | fold -s -w $((cols - 3)) | sed '2,$s/^/  /; s/ *$//'
+	done
+	NOTICES=""
 }
 
 # mark done|failed|attention, readable without colour and without UTF-8
@@ -1250,7 +1277,7 @@ sudo_step() {
 	if [ "$USE_SUDO" != 1 ]; then
 		die "$why needs sudo; rerun with --use-sudo or pick a location you can write"
 	fi
-	say "sudo: $why"
+	tell "sudo: $why"
 	if [ "$SUDO_READY" != 1 ]; then
 		sudo -v || die "sudo was refused"
 		SUDO_READY=1
@@ -1349,7 +1376,7 @@ put_file() {
 			rm -rf "$backup"
 			cp -Rp "$dst" "$backup" || die "cannot back up $dst"
 			origin=adopted
-			say "backed up $dst to $backup"
+			notice "backed up $dst to $backup"
 		fi
 	else
 		if [ "$DRY_RUN" = 1 ]; then
@@ -1682,7 +1709,7 @@ comp_source() {
 # note; one they named stops the run
 skip_or_error() {
 	if [ "$DEFAULTED" = 1 ] && [ "$1" != gateway ]; then
-		say "skipping $(shown "$1"), it $2"
+		notice "skipping $(shown "$1"), it $2"
 		SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}$1"
 	else
 		add_error "$(shown "$1") $2"
@@ -1927,10 +1954,10 @@ aybar_dest() {
 			if [ ! -e "$old" ] || [ "$FORCE" = 1 ] || [ "$(any_sha "$old")" = "$(inv_field "$old" 3)" ]; then
 				AYBAR_OLD=$old
 			else
-				say "$old, the old name of ay-bar, changed since it was installed; it stays (--force removes it)"
+				notice "$old, the old name of ay-bar, changed since it was installed; it stays (--force removes it)"
 			fi
 		elif [ -e "$old" ]; then
-			say "$old was not installed by ay-shipyard and stays as it is; ay-bar.app is the same app under its new name and uses the same settings, so run one of them"
+			notice "$old was not installed by ay-shipyard and stays as it is; ay-bar.app is the same app under its new name and uses the same settings, so run one of them"
 		fi
 	done
 	if [ -z "$dest" ] && [ -w "$APPS_DIR" ]; then
@@ -1940,7 +1967,7 @@ aybar_dest() {
 		if [ -w "$APPS_DIR" ] || [ "$USE_SUDO" = 1 ]; then
 			dest="$APPS_DIR/ay-bar.app"
 		elif [ -z "$dest" ]; then
-			say "$APPS_DIR is not writable by you; ay-bar goes to $USER_APPS_DIR instead (--use-sudo installs it in $APPS_DIR)"
+			notice "$APPS_DIR is not writable by you; ay-bar goes to $USER_APPS_DIR instead (--use-sudo installs it in $APPS_DIR)"
 			dest="$USER_APPS_DIR/ay-bar.app"
 			if [ -e "$APPS_DIR/ay-bar.app" ]; then
 				warn "$APPS_DIR/ay-bar.app also exists; Spotlight and Launchpad may show both"
@@ -1956,15 +1983,15 @@ plan_aybar() {
 	if [ "$(comp_source aybar)" = build ]; then
 		if ! src=$(src_for aybar); then
 			if [ "$SOURCE" = build ]; then
-				say "skipping ay-bar: no source checkout (pass --src ay-bar=PATH)"
+				notice "skipping ay-bar: no source checkout (pass --src ay-bar=PATH)"
 			else
-				say "skipping ay-bar: the manifest has no ay-bar release and there is no checkout (pass --src ay-bar=PATH)"
+				notice "skipping ay-bar: the manifest has no ay-bar release and there is no checkout (pass --src ay-bar=PATH)"
 			fi
 			SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
 			return 0
 		fi
 		if ! has_cmd tuist || ! developer_dir_env >/dev/null || ! has_cmd xcodebuild; then
-			say "skipping ay-bar: building it needs Xcode and Tuist (brew install tuist)"
+			notice "skipping ay-bar: building it needs Xcode and Tuist (brew install tuist)"
 			SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
 			return 0
 		fi
@@ -2479,10 +2506,24 @@ EOF
 }
 
 # SKIP_PERMS: true, false, or empty for an ay config that does not have the key.
-# A new config gets true, or false with --ask-permissions; an existing one is
-# never changed. PERMS_NEW: this run writes the config, so permissions_line says so
+# A new config gets true, or false with --ask-permissions. An existing one keeps
+# its key; without one it gets it only when the ay before this run skipped the
+# prompts by itself (ADD_PERMS), as every ay before 0.10 did. PERMS_NEW: this run
+# writes the key, so permissions_line says so
 SKIP_PERMS=""
 PERMS_NEW=0
+ADD_PERMS=0
+PREV_AY=""
+# false for a config of yours that --adopt took over: that one is never rewritten
+ay_config_is_ours() {
+	local line
+	if line=$(inv_get "$AY_CONFIG"); then
+		[ "$(printf '%s' "$line" | cut -f4)" = created ]
+	else
+		our_header "$AY_CONFIG"
+	fi
+}
+
 ay_permissions() {
 	local have
 	if [ ! -e "$AY_CONFIG" ]; then
@@ -2492,13 +2533,20 @@ ay_permissions() {
 		return 0
 	fi
 	have=$(awk '/^skip_permissions:/ { print $2; exit }' "$AY_CONFIG")
+	if [ -z "$have" ] && [ -n "$PREV_AY" ] && ! version_ge "$PREV_AY" 0.10.0 && ay_config_is_ours; then
+		ADD_PERMS=1
+		PERMS_NEW=1
+		SKIP_PERMS=true
+		[ "$ASK_PERMISSIONS" = 0 ] || SKIP_PERMS=false
+		return 0
+	fi
 	# what we wrote, so an edit of yours does not read as something new from us
 	SKIP_PERMS=$(state_get skip_permissions)
 	[ -n "$SKIP_PERMS" ] || SKIP_PERMS=$have
 	if [ "$ASK_PERMISSIONS" = 1 ] && [ "$have" = true ]; then
-		say "--ask-permissions only goes into a new ay config; set skip_permissions: false in $AY_CONFIG yourself"
+		notice "--ask-permissions only goes into a new ay config; set skip_permissions: false in $AY_CONFIG yourself"
 	elif [ -z "$have" ] && [ "$(state_get permissions_note)" != 1 ]; then
-		say "Claude Code now asks before it runs commands or edits files; to turn that off as before, add skip_permissions: true to $AY_CONFIG"
+		notice "ay starts Claude Code in its own permission mode, because $AY_CONFIG has no skip_permissions; to turn the prompts off, add skip_permissions: true"
 		state_set permissions_note 1
 	fi
 }
@@ -2506,12 +2554,106 @@ ay_permissions() {
 permissions_line() {
 	[ "$PERMS_NEW" = 1 ] || return 0
 	if [ "$SKIP_PERMS" = true ]; then
-		say "Claude Code will run commands and edit files without asking. To change that, set skip_permissions: false in ~/.config/ay/config.yaml"
+		notice "Claude Code will run commands and edit files without asking you. To let it use its own permission mode, set skip_permissions: false in ~/.config/ay/config.yaml. The first time, Claude Code asks you to confirm this: choose \"Yes, I accept\"."
 	else
-		say "Claude Code will ask before it runs commands or edits files. To change that, set skip_permissions: true in ~/.config/ay/config.yaml"
+		notice "Claude Code will use its own permission mode. To turn its prompts off, set skip_permissions: true in ~/.config/ay/config.yaml"
 	fi
 }
 
+# claude_models as earlier releases wrote it: opus sonnet haiku, one set per line.
+# When the ones in the manifest change, the old set joins this list
+OLD_CLAUDE_MODELS="claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5"
+MODELS_MOVED=0
+
+# opus, sonnet and haiku of claude_models, nothing when there is more or less in it
+ay_config_models() {
+	awk '
+		/^claude_models:/ { inm = 1; if ($0 !~ /^claude_models:[ \t]*(#.*)?$/) n = 9; next }
+		/^[^ \t#]/ { inm = 0 }
+		inm && /^[ \t]+[^ \t#]/ {
+			k = $1; sub(/:$/, "", k); v = $2; gsub(/["'"'"']/, "", v)
+			m[k] = v; n++
+		}
+		END { if (n == 3 && m["opus"] != "" && m["sonnet"] != "" && m["haiku"] != "") print m["opus"], m["sonnet"], m["haiku"] }' "$1"
+}
+
+# what an upgrade changes inside an ay config that is there: the key that keeps
+# the prompts as they were, and model defaults nobody changed. Everything else in
+# the file stays, whoever wrote it
+migrate_ay_config() {
+	local have want tmp="$TMP_ROOT/ay-config.migrated" add="" move=0 line sha before core prev
+	[ -f "$AY_CONFIG" ] && ay_config_is_ours || return 0
+	have=$(ay_config_models "$AY_CONFIG")
+	want="$(mf_get ay.claude_models.opus) $(mf_get ay.claude_models.sonnet) $(mf_get ay.claude_models.haiku)"
+	if [ -n "$have" ] && [ "$have" != "$want" ] && grep -qxF "$have" <<<"$OLD_CLAUDE_MODELS"; then move=1; fi
+	[ "$ADD_PERMS" = 0 ] || add="skip_permissions: $SKIP_PERMS"
+	[ "$move" = 1 ] || [ -n "$add" ] || return 0
+	if [ "$DRY_RUN" = 1 ]; then
+		[ -z "$add" ] || dry "add $add to $AY_CONFIG"
+		[ "$move" = 0 ] || dry "change claude_models in $AY_CONFIG to $want"
+		return 0
+	fi
+	if [ ! -w "$AY_CONFIG" ]; then
+		warn "cannot write $AY_CONFIG; by hand: ${add:+add $add}${add:+, }set claude_models to $want"
+		return 0
+	fi
+	# after shell_prefix as in a new config, else after version, else at the end
+	AY_OLD=$have AY_NEW=$want awk -v add="$add" -v move="$move" '
+		BEGIN { split(ENVIRON["AY_OLD"], o, " "); split(ENVIRON["AY_NEW"], w, " "); split("opus sonnet haiku", t, " ") }
+		NR == FNR { if (/^shell_prefix:/) at = FNR; else if (/^version:/ && !at) at = FNR; next }
+		/^claude_models:/ { inm = 1; print; next }
+		/^[^ \t#]/ { inm = 0 }
+		move == 1 && inm {
+			for (i = 1; i <= 3; i++) if ($1 == t[i] ":" && (p = index($0, o[i]))) {
+				$0 = substr($0, 1, p - 1) w[i] substr($0, p + length(o[i])); break
+			}
+		}
+		{ print }
+		FNR == at && add != "" { print add; add = "" }
+		END { if (add != "") print add }' "$AY_CONFIG" "$AY_CONFIG" >"$tmp" || die "cannot change $AY_CONFIG"
+	before=$(sha256_of "$AY_CONFIG")
+	core=$(ay_config_core_sha "$AY_CONFIG")
+	prev="$BACKUP_DIR/prev/ay-config.yaml"
+	ensure_dir "$BACKUP_DIR/prev" 700 shipyard state
+	(umask 077 && cp "$AY_CONFIG" "$prev") || die "cannot back up $AY_CONFIG"
+	ROLLBACK="${ROLLBACK}${AY_CONFIG}|${prev}
+"
+	# written through, so a link into your dotfiles stays one
+	cat "$tmp" >"$AY_CONFIG" || die "cannot write $AY_CONFIG"
+	if line=$(inv_get "$AY_CONFIG"); then
+		sha=$(printf '%s' "$line" | cut -f3)
+		[ "$sha" != "$before" ] || sha=$(sha256_of "$AY_CONFIG")
+		inv_put file "$AY_CONFIG" "$sha" "$(printf '%s' "$line" | cut -f4)" "$(printf '%s' "$line" | cut -f5)" ay config \
+			"$(printf '%s' "$line" | cut -f8 | sed "s/core=$core/core=$(ay_config_core_sha "$AY_CONFIG")/")"
+	fi
+	CHANGES=$((CHANGES + 1))
+	if [ "$move" = 1 ]; then
+		MODELS_MOVED=1
+		notice "Claude models: now $(printf '%s' "$want" | sed 's/ /, /; s/ \([^ ]*\)$/ and \1/'). To change them, edit claude_models in $(short_path "$AY_CONFIG")"
+	fi
+}
+
+# known_ay_render HASH: what an earlier release rendered, when all that is new since
+# is what migrate_ay_config takes care of. Then there is nothing to merge by hand
+known_ay_render() {
+	local o s h perms
+	while read -r o s h; do
+		for perms in "$SKIP_PERMS" ""; do
+			[ "$(SKIP_PERMS=$perms && render_ay_config "$o" "$s" "$h" | shasum -a 256 | awk '{ print $1 }')" != "$1" ] || return 0
+		done
+	done <<<"$OLD_CLAUDE_MODELS"
+	return 1
+}
+
+# the sign-ins carry the names of the models; last, when nothing rolls back any more
+refresh_aliases() {
+	[ "$MODELS_MOVED" = 1 ] && [ -x "$BIN_DIR/ay" ] && has_logins || return 0
+	log_line "ay fix-aliases"
+	AY_CONFIG="$AY_CONFIG" "$BIN_DIR/ay" fix-aliases >>"$LOG_FILE" 2>&1 </dev/null ||
+		warn "the accounts do not have the new model names yet; run: ay fix-aliases"
+}
+
+# render_ay_config [OPUS SONNET HAIKU]
 render_ay_config() {
 	local keyref=$MGMT_KEY_FILE
 	case "$keyref" in "$HOME"/*) keyref="~${keyref#"$HOME"}" ;; esac
@@ -2522,9 +2664,9 @@ shell_prefix: cc-
 ${SKIP_PERMS:+skip_permissions: $SKIP_PERMS
 }
 claude_models:
-  opus: $(mf_get ay.claude_models.opus)
-  sonnet: $(mf_get ay.claude_models.sonnet)
-  haiku: $(mf_get ay.claude_models.haiku)
+  opus: ${1:-$(mf_get ay.claude_models.opus)}
+  sonnet: ${2:-$(mf_get ay.claude_models.sonnet)}
+  haiku: ${3:-$(mf_get ay.claude_models.haiku)}
 
 gateways:
   $AY_GATEWAY_NAME:
@@ -2632,7 +2774,7 @@ ay_config_core() {
 		/^[^ \t-]/ {
 			top = $0; sub(/[ \t]*:.*$/, "", top); gsub(/["'"'"']/, "", top)
 			pind = -1; pskip = 0
-			if (top == "accounts" || top == "default") { skip = 1; held = ""; next }
+			if (top == "accounts" || top == "default" || top == "statusline") { skip = 1; held = ""; next }
 			skip = 0; flush(); print; next
 		}
 		skip { held = ""; next }
@@ -2654,8 +2796,60 @@ ay_config_core_sha() {
 	ay_config_core "$1" | shasum -a 256 | awk '{ print $1 }'
 }
 
-# field 8 of a config entry: the hash of what we rendered and, for the ay config,
-# the hash of its core (ay_config_core), which tells later runs what ay login changed
+# each line of a gateway config behind the part it is in: keys, require and scope are
+# the parts ay login changes through the gateway (access.api-keys, plugins.require,
+# plugins.configs.account-scope), "-" is everything else
+gw_config_parts() {
+	awk '
+		{ match($0, /^[ \t]*/); ind = RLENGTH; body = substr($0, ind + 1) }
+		body == "" || body ~ /^#/ { print (zone != "" && ind > zind ? zone : "-") "\t" $0; next }
+		zone != "" && (ind > zind || (ind == zind && body ~ /^-/)) { print zone "\t" $0; next }
+		{
+			zone = ""
+			if (body !~ /^-/) {
+				while (n > 0 && inds[n] >= ind) n--
+				k = body; sub(/[ \t]*:.*$/, "", k); gsub(/["'"'"']/, "", k)
+				inds[++n] = ind; path[n] = path[n - 1] "." k
+				if (path[n] == ".access.api-keys") zone = "keys"
+				else if (path[n] == ".plugins.require") zone = "require"
+				else if (path[n] == ".plugins.configs.account-scope") zone = "scope"
+				zind = ind
+			}
+			print (zone != "" ? zone : "-") "\t" $0
+		}' "$1"
+}
+
+gw_config_core_sha() {
+	gw_config_parts "$1" | awk -F'\t' '
+		$1 == "-" {
+			l = substr($0, 3); sub(/[ \t]+$/, "", l); if (l == "") next
+			if (l !~ /^[ \t]*#/) gsub(/["'"'"']/, "", l)
+			sub(/^  secret-key:.*/, "  secret-key:", l); print l
+		}' | shasum -a 256 | awk '{ print $1 }'
+}
+
+# RENDERED with the parts of the config CUR that ay login wrote
+gw_config_merge() {
+	gw_config_parts "$2" >"$TMP_ROOT/parts.cur"
+	gw_config_parts "$1" >"$TMP_ROOT/parts.new"
+	awk -F'\t' '
+		{ l = substr($0, index($0, "\t") + 1) }
+		NR == FNR { part[$1] = part[$1] l "\n"; next }
+		FNR == 1 { while ((getline x < FILENAME) > 0) if (x ~ /^scope\t/) scope = 1 }
+		$1 != "-" && part[$1] != "" { if (!done[$1]++) printf "%s", part[$1]; next }
+		{ print l }
+		/^-\tplugins:/ { inp = 1; next }
+		/^-\t[^ \t#]/ { inp = 0 }
+		inp && scope && l ~ /^  enabled:/ && part["require"] != "" { printf "%s", part["require"] }' "$TMP_ROOT/parts.cur" "$TMP_ROOT/parts.new"
+}
+
+config_core_sha() {
+	if [ "$2" = "$GW_CONFIG" ]; then gw_config_core_sha "$1"; else ay_config_core_sha "$1"; fi
+}
+
+# field 8 of a config entry: the hash of what we rendered and, for the ay and the
+# gateway config, the hash of the core: all but the parts our own tools write. It
+# tells later runs an edit of ay login or ay statusline from one of yours
 render_id() {
 	if [ "$2" = "$GW_CONFIG" ]; then
 		sed 's/^\(  secret-key:\).*/\1/' "$1" | shasum -a 256 | awk '{ print $1 }'
@@ -2665,25 +2859,25 @@ render_id() {
 }
 
 config_extra() {
-	if [ "$2" = "$AY_CONFIG" ]; then
-		printf 'rendered=%s core=%s' "$(sha256_of "$1")" "$(ay_config_core_sha "$1")"
+	if [ "$2" = "$AY_CONFIG" ] || [ "$2" = "$GW_CONFIG" ]; then
+		printf 'rendered=%s core=%s' "$(render_id "$1" "$2")" "$(config_core_sha "$1" "$2")"
 	else
 		printf 'rendered=%s' "$(render_id "$1" "$2")"
 	fi
 }
 
-# true when PATH is the ay config and its entry (field 8) says ay login is the only
-# thing that changed it since we wrote it
-ay_login_edit_only() {
+# true when PATH is a config and its entry (field 8) says that only our own tools
+# changed it since we wrote it
+own_edit_only() {
 	local core
-	[ "$1" = "$AY_CONFIG" ] || return 1
+	[ "$1" = "$AY_CONFIG" ] || [ "$1" = "$GW_CONFIG" ] || return 1
 	core=$(printf '%s' "$2" | sed -n 's/.*core=\([0-9a-f]*\).*/\1/p')
-	[ -n "$core" ] && [ "$(ay_config_core_sha "$1")" = "$core" ]
+	[ -n "$core" ] && [ "$(config_core_sha "$1" "$1")" = "$core" ]
 }
 
 # put_config RENDERED DST COMP: never overwrites a file the user changed
 put_config() {
-	local rendered=$1 dst=$2 comp=$3 entry rec cur new newid origin last extra lastcore curcore
+	local rendered=$1 dst=$2 comp=$3 entry rec cur new newid origin backup last extra lastcore curcore same=0
 	new=$(sha256_of "$rendered")
 	newid=$(render_id "$rendered" "$dst")
 	extra=$(config_extra "$rendered" "$dst")
@@ -2693,8 +2887,12 @@ put_config() {
 	fi
 	cur=$(sha256_of "$dst")
 	if [ "$cur" = "$new" ]; then
-		if [ "$DRY_RUN" != 1 ] && ! inv_get "$dst" >/dev/null; then
-			inv_put file "$dst" "$cur" created - "$comp" config "$extra"
+		if [ "$DRY_RUN" != 1 ]; then
+			if ! entry=$(inv_get "$dst"); then
+				inv_put file "$dst" "$cur" created - "$comp" config "$extra"
+			elif [ "$dst" = "$AY_CONFIG" ] && [ "$(printf '%s' "$entry" | cut -f4)" = created ]; then
+				inv_put file "$dst" "$cur" created "$(printf '%s' "$entry" | cut -f5)" "$comp" config "$extra"
+			fi
 		fi
 		return 1
 	fi
@@ -2704,23 +2902,34 @@ put_config() {
 		last=$(printf '%s' "$entry" | cut -f8 | sed -n 's/.*rendered=\([0-9a-f]*\).*/\1/p')
 		lastcore=$(printf '%s' "$entry" | cut -f8 | sed -n 's/.*core=\([0-9a-f]*\).*/\1/p')
 		[ -n "$last" ] || last=$rec
-		if [ "$dst" = "$AY_CONFIG" ] && [ "$origin" = created ] && [ "$rec" != "$cur" ]; then
-			# ay login rewrites the ay config; when it only added accounts and
-			# their profiles, the file is still ours: keep it, record it, no .new
-			[ -n "$lastcore" ] || [ "$last" != "$new" ] || lastcore=$(ay_config_core_sha "$rendered")
-			curcore=$(ay_config_core_sha "$dst")
+		backup=$(printf '%s' "$entry" | cut -f5)
+		# installs up to 0.7 recorded the hash with the management key in it
+		if [ "$last" = "$new" ] || { [ "$last" = "$newid" ] && [ "$MGMT_NEW" = 0 ]; }; then same=1; fi
+		if [ "$dst" = "$AY_CONFIG" ] && known_ay_render "$last"; then same=1; fi
+		if { [ "$dst" = "$AY_CONFIG" ] || [ "$dst" = "$GW_CONFIG" ]; } && [ "$origin" = created ] &&
+			[ "$cur" != "$last" ] && [ "$(render_id "$dst" "$dst")" != "$last" ]; then
+			# when only our own tools changed it, by ay login or ay statusline, the
+			# file is still ours: no .new, and what they wrote stays
+			[ -n "$lastcore" ] || [ "$same" = 0 ] || lastcore=$(config_core_sha "$rendered" "$dst")
+			curcore=$(config_core_sha "$dst" "$dst")
 			if [ -n "$lastcore" ] && [ "$curcore" = "$lastcore" ]; then
-				if [ "$DRY_RUN" = 1 ]; then
-					[ "$last" = "$new" ] || dry "keep $dst, which ay login changed (this release's defaults for it are not merged)"
-					return 1
+				if [ "$same" = 0 ] && [ "$dst" = "$GW_CONFIG" ]; then
+					gw_config_merge "$rendered" "$dst" >"$rendered.merged" || die "cannot merge $dst"
+					put_file "$rendered.merged" "$dst" 600 "$comp" config "$extra" || return 1
+					return 0
 				fi
-				inv_put file "$dst" "$cur" "$origin" "$(printf '%s' "$entry" | cut -f5)" "$comp" config "rendered=$new core=$curcore"
-				[ "$last" = "$new" ] || say "kept $dst: ay login changed it, so this release's defaults for it are not merged"
+				if [ "$same" = 0 ] && [ "$(config_core_sha "$rendered" "$dst")" != "$curcore" ]; then
+					if [ "$DRY_RUN" = 1 ]; then
+						dry "keep $dst, which ay login changed (this release's defaults for it are not merged)"
+					else
+						notice "kept $dst: ay login changed it, so this release's defaults for it are not merged"
+					fi
+				fi
+				[ "$DRY_RUN" = 1 ] || inv_put file "$dst" "$cur" "$origin" "$backup" "$comp" config "rendered=$newid core=$curcore"
 				return 1
 			fi
 		fi
-		# installs up to 0.7 recorded the hash with the management key in it
-		if [ "$last" = "$new" ] || { [ "$last" = "$newid" ] && [ "$MGMT_NEW" = 0 ]; }; then
+		if [ "$same" = 1 ]; then
 			# nothing new from us; whatever differs is the user's or the gateway's
 			return 1
 		fi
@@ -2733,7 +2942,7 @@ put_config() {
 			dry "keep existing $dst as is (adopted)"
 		else
 			inv_put file "$dst" "$cur" adopted - "$comp" config -
-			say "kept your $dst as is"
+			notice "kept your $dst as is"
 		fi
 		return 1
 	fi
@@ -2755,7 +2964,7 @@ put_config() {
 	NEW_FILES="${NEW_FILES}$dst.new
 "
 	CHANGES=$((CHANGES + 1))
-	say "kept your $dst; the version ay-shipyard would write is in $dst.new"
+	notice "kept your $dst; the version ay-shipyard would write is in $dst.new"
 	return 1
 }
 
@@ -2928,7 +3137,7 @@ reset_management_key() {
 	fi
 	GW_CHANGED=1
 	CHANGES=$((CHANGES + 1))
-	say "the old management key's file was gone, so the gateway got a new key"
+	notice "the old management key's file was gone, so the gateway got a new key"
 }
 
 apply_gateway_config() {
@@ -2973,9 +3182,9 @@ mgmt_note() {
 	[ "$(state_get mgmt_note)" = 1 ] && return 0
 	have=$(yaml_key_value "$GW_CONFIG" secret-key)
 	if [ -n "$have" ]; then
-		say "the gateway has a management key but $MGMT_KEY_FILE does not exist, so ay login and ay-bar cannot change the gateway. Rerun with --new-management-key to make a new one, or write the plain key there (one line, mode 0600) or into AY_GATEWAY_MANAGEMENT_KEY"
+		notice "the gateway has a management key but $MGMT_KEY_FILE does not exist, so ay login and ay-bar cannot change the gateway. Rerun with --new-management-key to make a new one, or write the plain key there (one line, mode 0600) or into AY_GATEWAY_MANAGEMENT_KEY"
 	else
-		say "$GW_CONFIG was kept as it is and has no management.secret-key; to let ay and ay-bar change the gateway, set a key there and write the same plain key to $MGMT_KEY_FILE (one line, mode 0600)"
+		notice "$GW_CONFIG was kept as it is and has no management.secret-key; to let ay and ay-bar change the gateway, set a key there and write the same plain key to $MGMT_KEY_FILE (one line, mode 0600)"
 	fi
 	state_set mgmt_note 1
 }
@@ -2998,14 +3207,15 @@ rebaseline_gateway_config() {
 	# the next run renders the hash the gateway wrote; record that render as ours
 	MGMT_VALUE=$(yaml_key_value "$GW_CONFIG" secret-key)
 	render_gateway_config >"$TMP_ROOT/config.rerender"
-	inv_put file "$GW_CONFIG" "$cur" created - gateway config "gateway-managed,$(printf '%s' "$line" | cut -f8 | sed 's/^gateway-managed,//; s/rendered=[0-9a-f]*/rendered='"$(render_id "$TMP_ROOT/config.rerender" "$GW_CONFIG")"'/')"
+	inv_put file "$GW_CONFIG" "$cur" created - gateway config \
+		"gateway-managed,rendered=$(render_id "$TMP_ROOT/config.rerender" "$GW_CONFIG") core=$(gw_config_core_sha "$GW_CONFIG")"
 	log_line "the gateway rewrote $GW_CONFIG at start; recorded its version"
 }
 
 apply_gateway_service() {
 	local rendered
 	if [ "$NO_SERVICE" = 1 ]; then
-		say "--no-service: no LaunchAgent for the gateway; start it with: $BIN_DIR/ay-gateway -config $GW_CONFIG"
+		notice "--no-service: no LaunchAgent for the gateway; start it with: $BIN_DIR/ay-gateway -config $GW_CONFIG"
 		return 0
 	fi
 	step "gateway service"
@@ -3087,7 +3297,7 @@ apply_logbook() {
 		record_component logbook
 	fi
 	if [ -z "$LOGBOOK_RECEIVER" ] && [ ! -f "$LB_CONFIG" ]; then
-		say "ay-logbook is installed but not configured: rerun with --logbook-receiver user@IP to write $LB_CONFIG and start its writer and sender"
+		notice "ay-logbook is installed but not configured: rerun with --logbook-receiver user@IP to write $LB_CONFIG and start its writer and sender"
 		return 0
 	fi
 	step "logbook config"
@@ -3112,11 +3322,11 @@ apply_logbook() {
 			dry "keep existing $LB_CONFIG as is (adopted)"
 		else
 			inv_put file "$LB_CONFIG" "$(sha256_of "$LB_CONFIG")" adopted - logbook config -
-			say "kept your $LB_CONFIG as is"
+			notice "kept your $LB_CONFIG as is"
 		fi
 	fi
 	if [ "$NO_SERVICE" = 1 ]; then
-		say "--no-service: no LaunchAgents for the logbook writer and sender"
+		notice "--no-service: no LaunchAgents for the logbook writer and sender"
 		return 0
 	fi
 	rendered="$TMP_ROOT/$LB_WRITER_LABEL.plist"
@@ -3149,7 +3359,7 @@ logbook_has_receiver() {
 # installs up to 0.7 started the sender with nowhere to send to
 remove_logbook_sender() {
 	local plist="$AGENTS_DIR/$LB_SENDER_LABEL.plist"
-	say "$LB_CONFIG names no receiver, so the logbook stays on this Mac and its sender is not started"
+	notice "$LB_CONFIG names no receiver, so the logbook stays on this Mac and its sender is not started"
 	[ "$(inv_field "$plist" 3 || true)" = "$(sha256_of "$plist" 2>/dev/null)" ] && [ -f "$plist" ] || return 0
 	[ "$(inv_field "$plist" 4 || true)" = created ] || return 0
 	launchctl_bootout "$LB_SENDER_LABEL"
@@ -3166,6 +3376,11 @@ remove_logbook_sender() {
 apply_ay() {
 	local rendered
 	step "install ay"
+	PREV_AY=$(state_get ay.version)
+	if [ -z "$PREV_AY" ] && [ -x "$BIN_DIR/ay" ]; then
+		PREV_AY=$(AY_CONFIG="$TMP_ROOT/no-config" "$BIN_DIR/ay" version </dev/null 2>/dev/null | head -n 1 || true)
+	fi
+	if [[ $PREV_AY =~ ([0-9]+\.[0-9]+\.[0-9]+) ]]; then PREV_AY=${BASH_REMATCH[1]}; else PREV_AY=""; fi
 	if [ "$DRY_RUN" = 1 ]; then
 		if [ "$FETCH_ay" = 1 ]; then dry "install $BIN_DIR/ay"; fi
 	else
@@ -3177,6 +3392,7 @@ apply_ay() {
 		record_component ay
 	fi
 	ay_permissions
+	migrate_ay_config
 	rendered="$TMP_ROOT/ay-config.yaml"
 	render_ay_config >"$rendered"
 	put_config "$rendered" "$AY_CONFIG" ay || true
@@ -3204,7 +3420,7 @@ apply_ay_links() {
 	fi
 	[ -x "$BIN_DIR/ay" ] || return 0
 	if [ ! -w "$BIN_DIR" ]; then
-		say "$BIN_DIR is not writable without sudo: no ay-* commands; run ay links there yourself if you want them"
+		notice "$BIN_DIR is not writable without sudo: no ay-* commands; run ay links there yourself if you want them"
 		return 0
 	fi
 	before=$(ay_links)
@@ -3219,6 +3435,13 @@ apply_ay_links() {
 	if [ "$rc" != 0 ]; then
 		warn "ay links exited $rc; the ay-* commands may be missing, run ay links to try again"
 	fi
+	# ay up to 0.10 had ay-<name> for a Claude account
+	while IFS= read -r f; do
+		[ -n "$f" ] && [ ! -L "$f" ] && [ -L "$BIN_DIR/ay-claude-${f##*/ay-}" ] || continue
+		notice "${f##*/} is now ay-claude-${f##*/ay-}"
+	done <<LINKS
+$before
+LINKS
 	while IFS= read -r f; do
 		[ -n "$f" ] || continue
 		inv_get "$f" >/dev/null && continue
@@ -3310,11 +3533,11 @@ finish_aybar() {
 			fi
 			if [ "$(printf '%s' "$line" | cut -f4)" = adopted ] && [ -e "$backup" ]; then
 				mv -f "$backup" "$AYBAR_OLD" || die "cannot restore $backup"
-				say "restored the original $AYBAR_OLD"
+				notice "restored the original $AYBAR_OLD"
 			fi
 			inv_del "$AYBAR_OLD"
 			CHANGES=$((CHANGES + 1))
-			say "removed $AYBAR_OLD; the app is now $AYBAR_DEST"
+			notice "removed $AYBAR_OLD; the app is now $AYBAR_DEST"
 		fi
 	fi
 	reopen_aybar
@@ -3424,7 +3647,7 @@ apply_aybar_key() {
 		;;
 	esac
 	if plutil -extract "$AYBAR_KEY" raw -o - "$AYBAR_CREDS" >/dev/null 2>&1; then
-		say "$AYBAR_CREDS already has $AYBAR_KEY; left as it is"
+		notice "$AYBAR_CREDS already has $AYBAR_KEY; left as it is"
 		state_set aybar_key present
 		return 0
 	fi
@@ -3633,6 +3856,9 @@ apply_path() {
 			if [ -f "$rc" ] && [ -n "$path_line" ] && grep -qxF "$path_line" "$rc"; then linked=""; fi
 			[ -z "$linked" ] || say "$rc is a symlink, so ay-shipyard leaves it alone; add this where it points:"
 			[ -z "$linked" ] || printf '%s\n' ${path_line:+"$path_line"} ${init_line:+"$init_line"} | while IFS= read -r l; do say "  $l"; done
+			if [ "$PRETTY" = 1 ] && [ -n "$linked" ] && [ -n "$init_line" ]; then
+				notice "$(short_path "$rc") is a symlink; for the ay shell functions add this where it points: $init_line"
+			fi
 			continue
 		fi
 		if apply_rc "$rc" "$path_line" "$init_line"; then
@@ -3752,6 +3978,14 @@ EOF
 }
 
 login_hint() {
+	if has_logins && [ -f "$AY_CONFIG" ] && grep -q '^accounts:' "$AY_CONFIG"; then
+		case "$(ay_reach)" in
+		ok) say "To start, type: ay" ;;
+		new) say "Open a new terminal and type: ay" ;;
+		*) say "To start, type: $BIN_DIR/ay" ;;
+		esac
+		return 0
+	fi
 	case "$(ay_reach)" in
 	ok)
 		say "Next: run \`ay login\` to sign in"
@@ -3898,7 +4132,7 @@ offer_claude_code() {
 		item "done" "Claude Code" "$CLAUDE_VERSION is ready"
 		# for BIN_DIR itself the PATH step has spoken already
 		case ":${PATH:-}:$BIN_DIR:" in *":${CLAUDE_PATH%/*}:"*) ;; *)
-			say "It is in ${CLAUDE_PATH%/*}, which is not on your PATH: add that directory in your shell startup file"
+			notice "It is in ${CLAUDE_PATH%/*}, which is not on your PATH: add that directory in your shell startup file"
 			;;
 		esac
 		return 0
@@ -3912,7 +4146,7 @@ offer_claude_code() {
 	fi
 	say "To $doing by hand, run: $how"
 	if [ "$how" = "claude update" ]; then
-		say "(a Homebrew install updates with: brew upgrade claude-code)"
+		notice "(a Homebrew install of Claude Code updates with: brew upgrade claude-code)"
 	fi
 	return 0
 }
@@ -3969,7 +4203,7 @@ print_approvals() {
 		say "(if macOS blocks it: System Settings > Privacy & Security > \"Open Anyway\")"
 	fi
 	if [ "$LB_SENDER_STARTED" = 1 ]; then
-		say "If macOS asks whether archive-send may use your local network, allow it: it sends the logbook to $LOGBOOK_RECEIVER"
+		notice "If macOS asks whether archive-send may use your local network, allow it: it sends the logbook to $LOGBOOK_RECEIVER"
 	fi
 	return 0
 }
@@ -4038,6 +4272,7 @@ cmd_install() {
 		apply_gateway_config
 		apply_gateway_service
 	fi
+	refresh_aliases
 	apply_aybar_key
 	apply_aybar_client_key
 	finish_aybar
@@ -4045,9 +4280,13 @@ cmd_install() {
 	apply_path
 	STEP="done"
 	print_summary
-	[ "$PRETTY" = 1 ] || permissions_line
+	# the end of a run that signs somebody in for the first time says it itself
+	if [ "$PRETTY" = 0 ] || { [ "$ADD_PERMS" = 1 ] && has_logins && [ -z "${SETUP_PROVIDER:-$LOGIN_PROVIDER}" ]; }; then
+		permissions_line
+	fi
 	offer_claude_code
 	if [ "$PRETTY" = 1 ]; then
+		flush_notices
 		finish_pretty
 	else
 		offer_login
@@ -4067,7 +4306,7 @@ component_items() {
 			did="installed"
 			case $c in
 			gateway) [ "$NO_SERVICE" = 1 ] || did="installed, runs in the background" ;;
-			aybar) did="installed, open it from $(short_path "$(dirname "$AYBAR_DEST")")" ;;
+			aybar) did="installed, open $(short_path "$AYBAR_DEST")" ;;
 			esac
 		elif [ "$old" != "$new" ]; then
 			did="updated from $old to $new"
@@ -4216,9 +4455,9 @@ finish_pretty() {
 		0 | 1 | 130) return 0 ;;
 		143) exit 130 ;;
 		esac
-	elif has_logins && [ "$PATH_STATE" != missing ] && [ "$(claude_state)" = current ]; then
-		return 0 # an upgrade: the commands are known already
 	fi
+	# with accounts from before, it ends with the command of the default one
+	printf '\n'
 	AY_CONFIG="$AY_CONFIG" "$ay" setup end "$@" </dev/tty || login_hint
 }
 
@@ -4261,7 +4500,7 @@ path_line_for_claude() {
 }
 
 remove_rc_block() {
-	local rc=$1 extra=$2 tmp after
+	local rc=$1 extra=$2 tmp after keep
 	[ -f "$rc" ] || return 0
 	if [ -L "$rc" ]; then
 		keep_note "$rc is now a symlink; remove the ay-shipyard PATH block from it by hand"
@@ -4717,7 +4956,7 @@ cmd_doctor() {
 		# the install ID is the user's to change or delete
 		[ "$class" = telemetry ] && continue
 		cur=$(any_sha "$path")
-		if [ "$cur" != "$sha" ] && ! ay_login_edit_only "$path" "$extra"; then
+		if [ "$cur" != "$sha" ] && ! own_edit_only "$path" "$extra"; then
 			case "$class" in
 			config | secret | clientkey) doc_warn "changed since install: $path" ;;
 			*) doc_fail "changed since install: $path" ;;

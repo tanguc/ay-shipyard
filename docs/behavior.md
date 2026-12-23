@@ -6,7 +6,7 @@ What the installer does to your Mac, step by step. Read it before running it on 
 
 A per-user install never calls sudo. The installer refuses to run as root (files in your home would end up owned by root) unless `--allow-root`. When a target outside your home isn't writable, like `/Applications` for a standard user or `--prefix /usr/local`, it falls back or stops, and never asks for your password:
 
-- ay-bar goes to `~/Applications` when `/Applications` isn't writable, and the run says so. With `--use-sudo` it goes to `/Applications` with one `sudo` copy.
+- ay-bar goes to `~/Applications` when `/Applications` isn't writable, and the run says so; open it with `open ~/Applications/ay-bar.app`. With `--use-sudo` it goes to `/Applications` with one `sudo` copy.
 - A `--prefix` outside your home stops with an explanation before anything changes, unless `--use-sudo`.
 
 With sudo allowed it runs `sudo -v` once and then one `sudo` command per step, printing why. Nothing under HOME is ever done with sudo; a directory in your home you can't write is reported as a permission problem. Files installed with sudo are marked in the state manifest; uninstall asks on a terminal before removing them with sudo, and otherwise needs `--use-sudo`.
@@ -17,7 +17,16 @@ Before changing anything it checks every target. A binary, config, plist or app 
 
 ## Config files
 
-A config ay-shipyard wrote and you didn't touch is updated in place when a later run has something new for it. A config you edited is kept; the new version goes next to it as `config.yaml.new`, and the run says so. A run with nothing new leaves an edited config alone and writes no `.new` file. The ay config is the exception for what `ay login` writes: when the only differences from what the installer wrote are the `accounts:` block, the `default:` and `claude-*`, `codex-*`, `copilot-*` or `gemini-*` entries under `profiles:`, the file stays as it is, the installer records its new hash, `doctor` doesn't warn about it and no `.new` file is written, even when a later release has new defaults for it (the run says they were not merged). Any other edit of the ay config is an edit of yours as before. An ay config recorded by an older ay-shipyard has no record of what it looked like, so there a `.new` can still appear when a release has something new. The gateway may rewrite its config when it starts (an older gateway fills in a missing `server-id` and drops comments). The installer writes a `server-id` up front, and if the file still changes during the restart it records the gateway's version instead of treating it as your edit. Configs are mode 0600.
+A config ay-shipyard wrote and you didn't touch is updated in place when a later run has something new for it. A config you edited is kept; the new version goes next to it as `config.yaml.new`, and the run says so. A run with nothing new leaves an edited config alone and writes no `.new` file. What our own tools write does not count as your edit: `doctor` doesn't warn about it and no `.new` file appears for it.
+
+- In the ay config that is the `accounts:` block, `default:`, `statusline:` and the `claude-*`, `codex-*`, `copilot-*` or `gemini-*` entries under `profiles:`, from `ay login` and `ay statusline`. The file stays as it is, even when a later release has new defaults for it (the run says they were not merged).
+- In the gateway config that is `access.api-keys`, `plugins.require` and `plugins.configs.account-scope`, which `ay login` changes through the gateway. When a later run has something new for the file, it is updated and these parts stay.
+
+Any other edit is yours. The same edit made by hand in one of these parts can't be told apart from ours, so it stays too. A config recorded by an older ay-shipyard may have no record of what it looked like, so there a `.new` can still appear when a release has something new.
+
+An upgrade changes two things inside an ay config that is there, and says so: the [permissions key](components.md#permissions) and [model defaults](components.md#model-defaults) nobody changed. The previous file is put back if the upgrade fails.
+
+ The gateway may rewrite its config when it starts (an older gateway fills in a missing `server-id` and drops comments). The installer writes a `server-id` up front, and if the file still changes during the restart it records the gateway's version instead of treating it as your edit. Configs are mode 0600.
 
 ## Idempotency
 
@@ -65,7 +74,7 @@ command -v ay >/dev/null && eval "$(ay shell-init zsh)"
 
 On a terminal the installer downloads `ay` first and lets it ask its questions (`ay setup ask`), before anything in your home changes. After the install it runs the sign-in (`ay setup login`) with `AY_CONFIG` set to the config it wrote. An `ay` older than 0.11.0, or a terminal that can't show the questions (`TERM=dumb`), gets plain questions instead: `Sign in to an account now?` at the end runs `ay login`.
 
-An upgrade with accounts already signed in asks nothing. `--login PROVIDER` signs in without the question; signing in again to an account you have renews it and changes nothing else. The sign-in runs only when `ay` is installed and the gateway answers `/v1/models`; otherwise, and with `--yes`, `--no-login` or no terminal, the installer prints ``Next: run `ay login` to sign in`` and `After sign-in, run: ay, or the account's own command, such as ay-claude-work or ay-codex-work`. Ctrl-C there ends the sign-in, not the installer, and the install keeps its own exit code whatever the sign-in does. `--login gemini` stops the run before it changes anything unless `AY_ANTIGRAVITY_CLIENT_ID` and `AY_ANTIGRAVITY_CLIENT_SECRET` are set or the ay config already has a Gemini account.
+An upgrade with accounts already signed in asks nothing. `--login PROVIDER` signs in without the question; signing in again to an account you have renews it and changes nothing else. The sign-in runs only when `ay` is installed and the gateway answers `/v1/models`; otherwise, and with `--yes`, `--no-login` or no terminal, it ends with the command that starts the account you have, or without one prints ``Next: run `ay login` to sign in`` and `After sign-in, run: ay, or the account's own command, such as ay-claude-work or ay-codex-work`. Ctrl-C there ends the sign-in, not the installer, and the install keeps its own exit code whatever the sign-in does. `--login gemini` stops the run before it changes anything unless `AY_ANTIGRAVITY_CLIENT_ID` and `AY_ANTIGRAVITY_CLIENT_SECRET` are set or the ay config already has a Gemini account.
 
 ## LaunchAgents
 

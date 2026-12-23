@@ -2,7 +2,7 @@
 // this repo (skipped without one), a fake gateway it can sign in to, a fake
 // Claude Code and a throwaway HOME
 import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BASH, diffSnapshots, INSTALL, loginGateway, realAy, Releases, ROOT, Sandbox, writeStackManifest, type Shas } from "./helpers";
 
@@ -22,6 +22,7 @@ beforeAll(() => {
   shas.bulkhead3 = rel.component("bulkhead", "0.3.1", { gateway: "0.3.0" });
   shas.ay = rel.component("ay", "0.11.0", { binary: (v, a) => realAy(v, a)! });
   shas.old = rel.component("ay", "0.10.0");
+  shas.older = rel.component("ay", "0.9.0");
 });
 afterAll(() => rel?.cleanup());
 afterEach(() => {
@@ -36,14 +37,14 @@ function box(shell = "/bin/zsh"): Sandbox {
   return sb;
 }
 
-function args(sb: Sandbox, opts: { gateway?: string; ay?: string } = {}): string[] {
+function args(sb: Sandbox, opts: { gateway?: string; ay?: string } = {}, extra = ""): string[] {
   const gw = opts.gateway ?? "0.2.0";
   const ay = opts.ay ?? "0.11.0";
   const mf = writeStackManifest(join(sb.root, "m.txt"), {
     gateway: { version: gw, shas: gw === "0.2.0" ? shas.gateway : shas.gateway3 },
     bulkhead: gw === "0.2.0" ? { version: "0.3.0", shas: shas.bulkhead, gateway: gw } : { version: "0.3.1", shas: shas.bulkhead3, gateway: gw },
-    ay: { version: ay, shas: ay === "0.11.0" ? shas.ay : shas.old },
-  });
+    ay: { version: ay, shas: { "0.11.0": shas.ay, "0.10.0": shas.old, "0.9.0": shas.older }[ay]! },
+  }, extra);
   return ["install", "--components", "gateway,bulkhead,ay", "--port", String(sb.port), "--manifest", mf, "--release-base-url", rel.url(), "--no-telemetry"];
 }
 
@@ -73,6 +74,8 @@ function onTty(sb: Sandbox, a: string[], steps: Step[], extra: Record<string, st
   const script = join(sb.root, "tty.exp");
   writeFileSync(script, EXPECT);
   const list = (n: 0 | 1) => steps.map((s) => `"${s[n].replace(/[[\]$"\\]/g, "\\$&").replaceAll("\r", "\\r").replaceAll("\x03", "\\003")}"`).join(" ");
+  // a longer run before this one would show through
+  for (const f of ["tty.out", "tty.err"]) rmSync(join(sb.root, f), { force: true });
   const r = Bun.spawnSync(["/usr/bin/expect", script, BASH, INSTALL, ...a], {
     cwd: sb.home,
     env: { ...sb.env, ...extra, TTY_SEE: list(0), TTY_KEYS: list(1) },
@@ -147,8 +150,59 @@ describe.if(on)("first run", () => {
     if (r.code !== 0) console.error(r.out);
     expect(r.code).toBe(0);
     expect(r.out).not.toContain("Which account");
+    expect(r.out.replace(/\s+/g, " ")).toEndWith("To start, type: ay-claude-acme ");
     expect(sb.read(".config/ay/config.yaml")).toBe(config);
     expect(sb.read(".zshrc")).toBe(rc);
+  });
+
+  // a clone without tags does not have it
+  const old = Bun.spawnSync(["git", "show", "v0.7.1:install.sh"], { cwd: ROOT });
+  test.skipIf(old.exitCode !== 0)("an upgrade from the public 0.7.1 says what changed, keeps the prompts off and ends with the command", () => {
+    const sb = box();
+    const script = join(sb.root, "install-0.7.1.sh");
+    writeFileSync(script, old.stdout);
+    const first = sb.run([...args(sb, { ay: "0.9.0" }, "\nay.claude_models.opus=claude-opus-5-5\nay.claude_models.sonnet=claude-sonnet-5-5\n"), "--yes", "--no-claude-code"], {}, { shell: [BASH, script] });
+    if (first.code !== 0) console.error(first.all);
+    expect(first.code).toBe(0);
+    const cfg = ".config/ay/config.yaml";
+    expect(sb.read(cfg)).not.toContain("skip_permissions");
+    // what ay login of 0.9 left behind
+    writeFileSync(
+      sb.h(cfg),
+      sb.read(cfg).replace("version: 1\n", "version: 1\ndefault: claude-acme\n").replace("profiles:\n", "accounts:\n  acme:\n    provider: claude\n    gateway: main\n    email: jane@acme.example\nprofiles:\n") +
+        "  claude-acme:\n    account: acme\n    account_models: true\n",
+    );
+    writeFileSync(sb.h(".ay-gateway/claude-jane@acme.example.json"), '{"type":"claude","email":"jane@acme.example","access_token":"a","refresh_token":"r"}', { mode: 0o600 });
+    symlinkSync("ay", sb.h(".local/bin/ay-acme"));
+    const r = onTty(sb, args(sb, { gateway: "0.3.0" }), []);
+    if (r.code !== 0) console.error(r.out);
+    expect(r.code).toBe(0);
+    const flat = r.out.replace(/\s+/g, " ");
+    expect(flat).toContain("! ay-acme is now ay-claude-acme");
+    expect(flat).toContain("Claude models: now claude-opus-5-6, claude-sonnet-5-6 and claude-haiku-5-5");
+    expect(flat).toContain("! Claude Code will run commands and edit files without asking you.");
+    expect(flat).toContain('choose "Yes, I accept"');
+    expect(flat).not.toContain("not merged");
+    expect(flat).toEndWith("Open a new terminal and type: ay-claude-acme ");
+    expect(sb.read(cfg)).toContain("skip_permissions: true\n");
+    expect(sb.read(cfg)).toContain("opus: claude-opus-5-6\n");
+    expect(sb.read(cfg)).toContain("email: jane@acme.example");
+    expect(sb.exists(cfg + ".new")).toBe(false);
+    expect(sb.read(".ay-gateway/claude-jane@acme.example.json")).toContain("claude-opus-5-6");
+    expect(sb.run(["doctor"]).out).not.toContain(`changed since install: ${sb.h(".config/ay")}`);
+  });
+
+  test("a reinstall after an uninstall ends with the command of the kept account", () => {
+    const sb = box();
+    expect(onTty(sb, args(sb), CLAUDE).code).toBe(0);
+    expect(sb.run(["uninstall"]).code).toBe(0);
+    // the real gateway keeps the comments of its config, the one of the tests does not
+    const gw = ".config/ay-gateway/config.yaml";
+    writeFileSync(sb.h(gw), `# written by ay-shipyard\n${sb.read(gw)}`);
+    const r = onTty(sb, args(sb), []);
+    if (r.code !== 0) console.error(r.out);
+    expect(r.code).toBe(0);
+    expect(r.out.replace(/\s+/g, " ")).toEndWith("Open a new terminal and type: ay-claude-acme ");
   });
 
   test("leaving at the first question installs nothing", () => {

@@ -72,6 +72,12 @@ When `ay` is installed, the installer looks for `claude` on your `PATH` and in `
 
 ## Permissions
 
-When the installer first writes the ay config it puts `skip_permissions: true` in it: `ay` starts Claude Code with `--dangerously-skip-permissions`, which runs commands and edits files without asking you. The run doesn't ask about this, it prints a line that says so. With `--ask-permissions` it writes `false`. To change it later, edit that line in `~/.config/ay/config.yaml`, or set the key on one profile.
+When the installer first writes the ay config it puts `skip_permissions: true` in it: `ay` starts Claude Code with `--dangerously-skip-permissions`, which runs commands and edits files without asking you. The run doesn't ask about this, it prints a line that says so. With `--ask-permissions` it writes `false`, and Claude Code uses its own permission mode, which may approve low-risk actions itself. To change it later, edit that line in `~/.config/ay/config.yaml`, or set the key on one profile.
 
-An ay config that exists already is never changed for this. From ay 0.10.0 on, a config without the key means Claude Code asks (it used to skip); the installer says so once, and `skip_permissions: true` brings the old behavior back.
+The first time prompts are off, Claude Code shows its own "Bypass Permissions mode" warning with "No, exit" preselected, so Enter alone quits. Choose "Yes, I accept". The installer does not answer it for you.
+
+Up to ay 0.9 a config without the key skipped the prompts; from 0.10.0 on it means Claude Code's own permission mode. When an upgrade replaces an ay older than 0.10 and the key is absent, the installer adds `skip_permissions: true` (`false` with `--ask-permissions`), so nothing changes for you, and says so. A config that has the key, or that an ay from 0.10.0 on already used without it, is not changed; without the key the installer says once what that means.
+
+## Model defaults
+
+`claude_models` in the ay config names the Claude models behind opus, sonnet and haiku. When it still holds exactly the three an earlier release wrote, an upgrade changes them to this release's, updates the sign-ins (`ay fix-aliases`) and says so. If you changed any of them, all three stay.

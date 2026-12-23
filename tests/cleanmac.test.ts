@@ -84,6 +84,114 @@ function oldInstall(sb: Sandbox, ay = "0.9.0") {
 
 const LOGIN = "accounts:\n  acme:\n    provider: claude\n    gateway: main\n    email: jane@acme.example\nprofiles:\n";
 
+describe("an upgrade of the ay config", () => {
+  test("from an ay before 0.10 keeps the prompts off and moves the model defaults", () => {
+    const sb = box();
+    oldInstall(sb);
+    const r = ok(sb, args(sb, "gateway,ay"));
+    expect(sb.read(CONFIG)).toContain("shell_prefix: cc-\nskip_permissions: true\n");
+    expect(sb.read(CONFIG)).toContain("  opus: claude-opus-5-6\n  sonnet: claude-sonnet-5-6\n  haiku: claude-haiku-5-5\n");
+    expect(r.out).toContain("Claude Code will run commands and edit files without asking you.");
+    expect(r.out).toContain("Claude models: now claude-opus-5-6, claude-sonnet-5-6 and claude-haiku-5-5");
+    const again = ok(sb, args(sb, "gateway,ay"));
+    expect(again.out).toContain("nothing to do");
+    expect(again.out).not.toContain("Claude models: now");
+  });
+
+  test("after ay login the accounts stay, through a second upgrade too", () => {
+    const sb = box();
+    oldInstall(sb);
+    edit(sb, CONFIG, "profiles:\n", LOGIN);
+    const r = ok(sb, args(sb, "gateway,ay"));
+    expect(r.out).not.toContain("not merged");
+    expect(sb.read(CONFIG)).toContain("skip_permissions: true\n");
+    expect(sb.read(CONFIG)).toContain("opus: claude-opus-5-6\n");
+    const now = sb.read(CONFIG);
+    expect(ok(sb, args(sb, "gateway,ay", "0.11.0", "\nay.claude_models.opus=claude-opus-9-9\n")).out).toContain("not merged");
+    ok(sb, args(sb, "gateway,ay", "0.11.0", "\nay.claude_models.opus=claude-opus-9-8\n"));
+    expect(sb.read(CONFIG)).toBe(now);
+    expect(sb.exists(CONFIG + ".new")).toBe(false);
+  });
+
+  test("values you changed stay, and there is nothing to merge by hand", () => {
+    const sb = box();
+    oldInstall(sb);
+    edit(sb, CONFIG, "opus: claude-opus-5-5", "opus: claude-opus-4-9 # mine");
+    const r = ok(sb, args(sb, "gateway,ay"));
+    expect(sb.read(CONFIG)).toContain("  opus: claude-opus-4-9 # mine\n  sonnet: claude-sonnet-5-5\n");
+    expect(sb.read(CONFIG)).toContain("skip_permissions: true\n");
+    expect(r.out).not.toContain("Claude models: now");
+    expect(sb.exists(CONFIG + ".new")).toBe(false);
+  });
+
+  test("a config of yours that --adopt took over is not rewritten", () => {
+    const sb = box();
+    const mine = "version: 1\ngateways:\n  main:\n    url: http://127.0.0.1:8317\nclaude_models:\n  opus: claude-opus-5-5\n  sonnet: claude-sonnet-5-5\n  haiku: claude-haiku-5-5\n";
+    put(sb, CONFIG, mine);
+    ok(sb, args(sb, "gateway,ay", "0.9.0", OLD, "--adopt"));
+    const r = ok(sb, args(sb, "gateway,ay"));
+    expect(sb.read(CONFIG)).toBe(mine);
+  });
+
+  test("from 0.10 on, a config without the key stays without it", () => {
+    const sb = box();
+    oldInstall(sb, "0.10.0");
+    const r = ok(sb, args(sb, "gateway,ay"));
+    expect(sb.read(CONFIG)).not.toContain("skip_permissions");
+    expect(r.out).toContain("its own permission mode");
+  });
+});
+
+describe("changes made by our own tools", () => {
+  // access.api-keys, plugins.require and account-scope as ay login has the
+  // gateway write them; a real ay-gateway 0.5.1 keeps every other byte
+  function login(sb: Sandbox) {
+    edit(sb, GW, `    - "${sb.clientKey()}"\n`, `    - "${sb.clientKey()}"\n    - "second-key"\n`);
+    edit(sb, GW, "plugins:\n  enabled: true\n", 'plugins:\n  enabled: true\n  require:\n    - "account-scope"\n');
+    edit(sb, GW, "      enabled: false\n      priority: 1\n      default_scope: personal\n", '      enabled: true\n      priority: 1\n      default_scope: personal\n      pins:\n        acme:\n          credentials:\n            - "claude-1-*.json"\n');
+    edit(sb, CONFIG, "profiles:\n", LOGIN);
+    edit(sb, CONFIG, "claude_models:\n", "statusline:\n  replace: true\nclaude_models:\n");
+  }
+
+  test("doctor does not call them changed, and an edit of yours still is", () => {
+    const sb = box();
+    ok(sb, args(sb));
+    login(sb);
+    expect(sb.run(["doctor"]).out).not.toContain("changed since install");
+    edit(sb, GW, "disable-control-panel: true", "disable-control-panel: false");
+    edit(sb, CONFIG, "shell_prefix: cc-", "shell_prefix: my-");
+    const out = sb.run(["doctor"]).out;
+    expect(out).toContain(`changed since install: ${sb.h(GW)}`);
+    expect(out).toContain(`changed since install: ${sb.h(CONFIG)}`);
+  });
+
+  test("something new for the gateway config goes in next to them", () => {
+    const sb = box();
+    ok(sb, args(sb));
+    login(sb);
+    ok(sb, args(sb));
+    const before = sb.read(GW);
+    ok(sb, args(sb, "gateway,bulkhead,logbook,ay"));
+    const now = sb.read(GW);
+    expect(now).toContain("    archive:\n");
+    expect(now.replace(/ {4}# ay-logbook needs[\s\S]*$/, "")).toBe(before);
+    expect(sb.exists(GW + ".new")).toBe(false);
+    expect(sb.run(["doctor"]).out).not.toContain("changed since install");
+    expect(ok(sb, args(sb, "gateway,bulkhead,logbook,ay")).out).toContain("nothing to do");
+  });
+
+  test("an edit of yours still gets config.yaml.new", () => {
+    const sb = box();
+    ok(sb, args(sb));
+    login(sb);
+    edit(sb, GW, "disable-control-panel: true", "disable-control-panel: false");
+    const mine = sb.read(GW);
+    ok(sb, args(sb, "gateway,bulkhead,logbook,ay"));
+    expect(sb.read(GW)).toBe(mine);
+    expect(sb.exists(GW + ".new")).toBe(true);
+  });
+});
+
 describe("uninstall", () => {
   const LINE = 'export PATH="$HOME/.local/bin:$PATH"\n';
   function claudeHere(sb: Sandbox) {
@@ -167,6 +275,18 @@ describe("uninstall", () => {
 });
 
 describe("the end and the checks", () => {
+  test("an upgrade and a reinstall end with the command, by name in a new terminal", () => {
+    const sb = box();
+    ok(sb, args(sb));
+    edit(sb, CONFIG, "profiles:\n", LOGIN);
+    put(sb, ".ay-gateway/claude-jane@acme.example.json", "{}");
+    const last = (o: string) => o.trimEnd().split("\n").pop();
+    expect(last(ok(sb, args(sb)).out)).toBe("Open a new terminal and type: ay");
+    expect(last(ok(sb, args(sb), { PATH: `${sb.env.PATH}:${sb.h(".local/bin")}` }).out)).toBe("To start, type: ay");
+    ok(sb, ["uninstall", "--yes"]);
+    expect(last(ok(sb, args(sb)).out)).toBe("Open a new terminal and type: ay");
+  });
+
   test("a port that lsof cannot see, as with another user's gateway, stops the install", () => {
     const sb = box();
     const other = Bun.listen({ hostname: "127.0.0.1", port: sb.port, socket: { data() {} } });
@@ -180,4 +300,8 @@ describe("the end and the checks", () => {
     }
   });
 
+  test("ay-bar is opened by its path, never by a name macOS may not know yet", () => {
+    for (const f of [INSTALL, join(ROOT, "README.md"), join(ROOT, "docs/behavior.md"), join(ROOT, "docs/components.md")]) expect(readFileSync(f, "utf8")).not.toMatch(/open -a/);
+    expect(readFileSync(join(ROOT, "README.md"), "utf8")).toContain("open /Applications/ay-bar.app");
+  });
 });

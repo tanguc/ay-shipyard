@@ -75,8 +75,8 @@ function onTty(sb: Sandbox, a: string[], prompts: string[], answers: string[], e
 }
 
 const CONFIG = ".config/ay/config.yaml";
-const OFF = "Claude Code will run commands and edit files without asking. To change that, set skip_permissions: false in ~/.config/ay/config.yaml";
-const ON = "Claude Code will ask before it runs commands or edits files.";
+const OFF = "Claude Code will run commands and edit files without asking you. To let it use its own permission mode, set skip_permissions: false in ~/.config/ay/config.yaml. The first time, Claude Code asks you to confirm this: choose \"Yes, I accept\".";
+const ON = "Claude Code will use its own permission mode.";
 const onPath = (sb: Sandbox) => ({ PATH: `${sb.h(".local/bin")}:${sb.env.PATH}` });
 const perms = (sb: Sandbox) => sb.read(CONFIG).match(/^skip_permissions:.*$/gm);
 
@@ -146,16 +146,16 @@ describe("an ay config that exists", () => {
     expect(sb.exists(CONFIG + ".new")).toBe(false);
   });
 
-  test("without the key it is left alone and the change is said once", () => {
+  test("without the key, and used so by an ay from 0.10 on, it is left alone and that is said once", () => {
     const sb = box();
-    expect(sb.run(args(sb, "--yes")).code).toBe(0);
+    expect(sb.run(upgrade(sb, "--yes")).code).toBe(0);
     const old = withoutKey(sb);
     const r = sb.run(upgrade(sb, "--yes"));
     expect(r.code).toBe(0);
-    expect(r.out).toContain("Claude Code now asks before it runs commands or edits files");
+    expect(r.out).toContain("ay starts Claude Code in its own permission mode");
     expect(r.out).toContain("add skip_permissions: true");
     expect(sb.read(CONFIG)).toBe(old);
-    expect(sb.run(upgrade(sb, "--yes")).out).not.toContain("now asks before");
+    expect(sb.run(upgrade(sb, "--yes")).out).not.toContain("its own permission mode");
   });
 
   test("--ask-permissions does not change it and says what to do", () => {
