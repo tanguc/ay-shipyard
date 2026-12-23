@@ -2639,7 +2639,7 @@ known_ay_render() {
 	local o s h perms
 	while read -r o s h; do
 		for perms in "$SKIP_PERMS" ""; do
-			[ "$(SKIP_PERMS=$perms && render_ay_config "$o" "$s" "$h" | shasum -a 256 | awk '{ print $1 }')" != "$1" ] || return 0
+			[ "$(SKIP_PERMS=$perms render_ay_config "$o" "$s" "$h" | shasum -a 256 | awk '{ print $1 }')" != "$1" ] || return 0
 		done
 	done <<<"$OLD_CLAUDE_MODELS"
 	return 1
