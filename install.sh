@@ -3738,7 +3738,7 @@ old_latest() {
 }
 
 cmd_restore() {
-	local kind a b c
+	local kind a b c copies
 	step "restore"
 	OLD_DIR=$(old_latest)
 	if [ -z "$OLD_DIR" ]; then
@@ -3769,10 +3769,12 @@ cmd_restore() {
 	if grep -q -e '^agent' -e '^brew' -e '^proc' "$OLD_DIR/record.tsv"; then
 		wait_port_free || die "port $PORT is already in use, so the older gateway cannot start"
 	fi
+	copies=$(awk -F'\t' '$1 == "auth"' "$OLD_DIR/record.tsv")
 	set +e
 	old_put_back restore || { set -e; die "cannot restore everything; what is missing is in $OLD_DIR"; }
 	set -e
 	say "your older setup is back"
+	[ -z "$copies" ] || say "copies of your sign-ins stay in $(short_path "$AUTH_DIR")"
 	[ ! -d "$OLD_DIR/newer" ] || say "what the new install had at the same places is in $(short_path "$OLD_DIR")/newer"
 	rmdir "$STATE_DIR" 2>/dev/null || true
 	return 0
