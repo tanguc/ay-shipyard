@@ -152,6 +152,8 @@ describe("statistics", () => {
     expect(report.events[0].message).toContain("does not answer");
     run(sb, NEW);
     await until("the event of the update", () => posts(sb).length === 4);
+    // the run by hand does not have it, both automatic ones do
+    expect(posts(sb).filter((p) => p.flags?.includes("unattended")).length).toBe(2);
     writeFileSync(sb.h(".config/ay/no-telemetry"), "");
     run(sb, { ...NEW, ay: "0.13.0" });
     await Bun.sleep(1500);

@@ -1035,7 +1035,7 @@ TELEMETRY_PREV_BUILD=0
 TELEMETRY_ID=""
 # flag names from the allowlist, comma separated, never their values
 TELEMETRY_FLAGS=""
-TELEMETRY_FLAG_LIST="components,source,src-dir,src,release-base-url,manifest,port,prefix,logbook-receiver,yes,modify-rc,no-service,adopt,force,purge,use-sudo,allow-root"
+TELEMETRY_FLAG_LIST="components,source,src-dir,src,release-base-url,manifest,port,prefix,logbook-receiver,yes,modify-rc,no-service,adopt,force,purge,use-sudo,allow-root,unattended"
 TELEMETRY_RELEASE_RE='^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$'
 TELEMETRY_MACOS_RE='^[0-9]{1,3}(\.[0-9]{1,3}){0,2}$'
 TELEMETRY_UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'

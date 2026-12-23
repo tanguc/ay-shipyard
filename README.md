@@ -161,7 +161,7 @@ The body of the install event is this JSON object and nothing else. The fields m
 | `aybar` | `true` when ay-bar is part of the run (installed, or installed before an uninstall or doctor) |
 | `sudo_used` | `true` when a step of this run used `sudo` |
 | `source` | `release`, or `checkout` when a component was built from a source checkout |
-| `flags` | the names of the options you passed, from a fixed list (`components`, `source`, `src-dir`, `src`, `release-base-url`, `manifest`, `port`, `prefix`, `logbook-receiver`, `yes`, `modify-rc`, `no-service`, `adopt`, `force`, `purge`, `use-sudo`, `allow-root`), never a value |
+| `flags` | the names of the options you passed, from a fixed list (`components`, `source`, `src-dir`, `src`, `release-base-url`, `manifest`, `port`, `prefix`, `logbook-receiver`, `yes`, `modify-rc`, `no-service`, `adopt`, `force`, `purge`, `use-sudo`, `allow-root`, `unattended`), never a value |
 | `install_id` | optional: a random UUID v4 made at the first install and kept in `~/.config/ay/install-id` (mode 0600), reused by later runs and deleted by `uninstall`. It is not derived from the hardware or from any user data. Left out when no file exists, for example after an install with telemetry off |
 | `mac_model` | optional: the model identifier from `sysctl hw.model`, such as `Mac16,1` |
 | `cpu` | optional: the CPU name from `sysctl machdep.cpu.brand_string`, such as `Apple M4 Pro`, at most 64 plain characters |

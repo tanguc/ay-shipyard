@@ -85,6 +85,7 @@ export const FLAGS = [
   "purge",
   "use-sudo",
   "allow-root",
+  "unattended",
 ] as const;
 
 // gateway login types; anything else the gateway reports is counted as other
