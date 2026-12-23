@@ -17,10 +17,10 @@ install.sh [install|uninstall|status|doctor] [options]
 | `--port N` | gateway port, default 8317, remembered for later runs |
 | `--prefix DIR` | binaries in `DIR/bin`, plugins in `DIR/share/ay-gateway/plugins`, default `~/.local`; remembered, and changing it needs an uninstall first |
 | `--logbook-receiver H` | `user@IP` of the logbook receiver; adds the logbook to the default components |
-| `--ask-permissions` | write `skip_permissions: false` into a new ay config, so Claude Code asks before it runs commands or edits files; without this flag it doesn't ask (see [Permissions](components.md#permissions)) |
+| `--ask-permissions` | write `skip_permissions: false` into a new ay config, so Claude Code uses its own permission mode; without this flag it runs commands and edits files without asking (see [Permissions](components.md#permissions)) |
 | `--new-management-key` | make a new management key when its file is gone (see [keys.md](keys.md)) |
 | `--dry-run` | print every action and change nothing: no download, no build, no file, no log, no launchctl call that changes state |
-| `--yes` | never prompt (no sign-in question either); installs or updates Claude Code when needed; confirms `--purge`; adds the PATH block like any install, leaves permission prompts on and never agrees to sudo |
+| `--yes` | never prompt (no sign-in question either); installs or updates Claude Code when needed; confirms `--purge`; adds the PATH block like any install, turns the permission prompts off like any install and never agrees to sudo |
 | `--no-modify-rc` | don't add `~/.local/bin` to your shell's startup files; print the line instead (see [PATH](behavior.md#path-and-shell-functions)) |
 | `--modify-rc` | what an install does anyway; accepted for older scripts |
 | `--shell-functions` | also put the `ay shell-init` line, which defines the ay shell functions, in that block; `ay` and the `ay-*` commands don't need them |

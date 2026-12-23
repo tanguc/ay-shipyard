@@ -6,7 +6,7 @@
 
 One command that installs, updates and removes AyStack on a Mac: Claude Code on several AI accounts, through a gateway that runs on your own machine.
 
-You sign in to each account once. Then `ay` starts Claude Code on your default account, `ay-claude-work` on the Claude account you named work and `ay-codex-work` on the ChatGPT one, and a menu bar app shows how much of each limit is left. Everything goes into your home folder and the Applications folder, the installer keeps a list of every file it writes, and `uninstall` takes them out again.
+You sign in to each account once. Then `ay` starts Claude Code on your default account, `ay-claude-work` on the Claude account you named work and `ay-codex-work` on the ChatGPT one, and a menu bar app shows how much of each limit is left. Everything goes into your home folder and the Applications folder, the installer keeps a list of every file it writes. `uninstall` removes the programs and keeps your settings and sign-ins; `uninstall --purge` removes those too.
 
 ## Quick start
 
@@ -24,7 +24,7 @@ curl -fsSL https://github.com/tanguc/ay-shipyard/releases/latest/download/instal
 
 The installer itself sends install statistics, which are stored with your IP address; add `-s -- --no-telemetry` after `bash` to turn that off. [Telemetry](#telemetry) lists every field.
 
-**`ay` starts Claude Code with its permission prompts off: it runs commands and edits files without asking you.** Add `-s -- --ask-permissions` after `bash` to keep the prompts, or change it later, see [Permissions](#permissions).
+**`ay` starts Claude Code with its permission prompts off: it runs commands and edits files without asking you.** The first time, Claude Code asks you to confirm this: choose **Yes, I accept**. "No, exit" is preselected, so Enter alone quits. To use Claude Code's own permission mode instead, add `-s -- --ask-permissions` after `bash`, or change it later, see [Permissions](#permissions).
 
 It asks first and then runs without stopping until the sign-in:
 
@@ -34,13 +34,13 @@ It asks first and then runs without stopping until the sign-in:
 | whether to install Claude Code, or update one older than 2.1.354. Not asked when yours is recent | yes, with Anthropic's own installer |
 | after the install, what to call the account you signed in to in the browser | the name it proposes, from your email or company |
 
-Ctrl-C at the first question installs nothing. `~/.local/bin` is added to your `PATH` for zsh, bash or fish, in a marked block that `uninstall` takes out; `--no-modify-rc` leaves your files alone. In a script or a pipe without a terminal nothing is asked and nobody is signed in: run `ay login` later.
+Ctrl-C at the first question installs nothing. `~/.local/bin` is added to your `PATH` for zsh, bash or fish, in a marked block that `uninstall` takes out (when Claude Code is in that folder too and nothing else adds it, the `PATH` line stays); `--no-modify-rc` leaves your files alone. In a script or a pipe without a terminal nothing is asked and nobody is signed in: run `ay login` later.
 
 It ends with the command to type. Open a new terminal first if it says so, then:
 
 1. Run that command, or `ay`. It starts Claude Code on the first account you signed in.
 2. Run `ay login` to add another one. A Claude account you call work then has the command `ay-claude-work`, a ChatGPT account `ay-codex-work`, a Copilot account `ay-copilot-work`.
-3. Run `open -a ay-bar` for the menu bar app.
+3. Run `open /Applications/ay-bar.app` for the menu bar app, or `open ~/Applications/ay-bar.app` when the installer put it there.
 
 To see what the installer would do without changing anything, run it with `-s -- --dry-run` after `bash`. To check the script before running it:
 
@@ -74,13 +74,13 @@ The installer never uses `sudo` unless you pass `--use-sudo`. If you can't write
 
 ## Permissions
 
-On a new install `ay` starts Claude Code with `--dangerously-skip-permissions`, so it runs commands and edits files without asking. The installer says so at the end. To be asked, install with `--ask-permissions`, or edit this line in `~/.config/ay/config.yaml`:
+On a new install `ay` starts Claude Code with `--dangerously-skip-permissions`, so it runs commands and edits files without asking. The installer says so at the end, and Claude Code asks you to confirm it the first time. For Claude Code's own permission mode, which may approve low-risk actions itself, install with `--ask-permissions`, or edit this line in `~/.config/ay/config.yaml`:
 
 ```yaml
 skip_permissions: false
 ```
 
-An ay config you already have is never changed for this. More in [docs/components.md](docs/components.md#permissions).
+An upgrade keeps what you had: `ay` before 0.10 always skipped the prompts, so the installer adds `skip_permissions: true` to a config from then and says so. Any other config is not changed for this. More in [docs/components.md](docs/components.md#permissions).
 
 ## Update
 
@@ -94,7 +94,7 @@ When the gateway was updated and doesn't answer within 20 seconds, the installer
 curl -fsSL https://ay.sergentanguc.com/download | bash -s -- uninstall
 ```
 
-This stops the gateway and removes what the installer added. It keeps your settings, keys and sign-ins, so a later install picks up where you left off. To delete those too, now or after a plain uninstall:
+This stops the gateway and removes the programs and commands the installer added. It keeps your settings, keys and sign-ins, so a later install picks up where you left off. To delete those too, now or after a plain uninstall:
 
 ```sh
 curl -fsSL https://ay.sergentanguc.com/download | bash -s -- uninstall --purge
@@ -115,7 +115,7 @@ curl -fsSL https://ay.sergentanguc.com/download | bash -s -- doctor
 | `ay: command not found` | open a new terminal. If it stays, add the line the installer printed, or `export PATH="$HOME/.local/bin:$PATH"` for zsh and bash, to your shell's startup file |
 | ``Next: run `ay login` to sign in`` | no account was added yet. Do that, then run `ay` |
 | `... exists and was not installed by ay-shipyard` | something of yours is at that path. `--adopt` backs it up and takes over, `uninstall` puts it back |
-| `port 8317 is already in use` | another program has the port. Stop it, or pass `--port 8417` |
+| `port 8317 is already in use` | another program has the port, or another user of this Mac runs a gateway on it. Stop it, or pass `--port 8417` |
 | `the gateway does not answer on port 8317` | read `~/Library/Logs/ay-gateway/gateway.err.log`, then run the install command again |
 | macOS says it could not verify an app | see [docs/approvals.md](docs/approvals.md). The apps are not notarized |
 | `config.yaml.new` appeared next to a config | you edited the config, so the new version went next to it. Copy over what you want |
