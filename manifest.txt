@@ -67,14 +67,14 @@ aybar.min_macos=15.0
 
 # ay CLI
 ay.release=github
-ay.version=0.10.0
+ay.version=0.11.0
 ay.max_version=0.11
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
-ay.sha256.aarch64=18f3d2785fe94187a8c892bcc75d50cbd91ef76df256befecd836bf5f475dd88
-ay.sha256.amd64=f06b8dd1586e523d7a8ae4688abda6a20bf91770d38c649f7f8db2e393433fd6
+ay.sha256.aarch64=b06c789b2cda3da5ca19ddb9381417e3aa399b8e3465a672f084e6676754a21b
+ay.sha256.amd64=bee2a88e8ac65d1bb0543cf22f3d6039a1d4a613fc4914153d4b21b389191e99
 ay.min_macos=12.0
 ay.claude_models.opus=claude-opus-5-6
 ay.claude_models.sonnet=claude-sonnet-5-6
