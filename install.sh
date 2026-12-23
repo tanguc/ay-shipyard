@@ -1529,6 +1529,10 @@ check_port() {
 		add_conflict "port $PORT is already in use:
 $(printf '%s\n' "$out" | sed 's/^/      /')
     stop that process (for a Homebrew service: brew services list, then brew services stop <name>) or pick another --port"
+	elif (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
+		# lsof only shows your own processes
+		add_conflict "port $PORT is already in use, probably by another user of this Mac (a gateway of theirs, say)
+    pick another one, such as --port $((PORT + 100))"
 	fi
 }
 

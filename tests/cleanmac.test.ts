@@ -166,3 +166,18 @@ describe("uninstall", () => {
   });
 });
 
+describe("the end and the checks", () => {
+  test("a port that lsof cannot see, as with another user's gateway, stops the install", () => {
+    const sb = box();
+    const other = Bun.listen({ hostname: "127.0.0.1", port: sb.port, socket: { data() {} } });
+    try {
+      const r = sb.run(args(sb));
+      expect(r.code).not.toBe(0);
+      expect(r.err).toContain(`port ${sb.port} is already in use, probably by another user of this Mac`);
+      expect(existsSync(sb.h(".local"))).toBe(false);
+    } finally {
+      other.stop(true);
+    }
+  });
+
+});
