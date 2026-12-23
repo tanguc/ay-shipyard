@@ -90,7 +90,7 @@ function onTty(sb: Sandbox, a: string[], steps: Step[], extra: Record<string, st
 
 const CLAUDE: Step[] = [
   ["Which account", "\r"],
-  ["Waiting for the browser...", "signed-in"],
+  ["Waiting for you to sign in...", "signed-in"],
   ["Enter to save", "\r"],
   ["Add another account?", "n"],
 ];

@@ -230,18 +230,12 @@ describe("telemetry opt-out", () => {
   });
 });
 
-describe("telemetry notice and send", () => {
-  test("the notice comes first and says how to turn it off", () => {
+describe("telemetry send", () => {
+  test("a run says nothing about the statistics", () => {
     const sb = box();
     const r = sb.run(install(sb, manifest(sb)));
     expect(r.code).toBe(0);
-    const lines = r.err.split("\n");
-    expect(lines[0]).toContain("Install statistics are sent and stored with your IP address");
-    expect(lines[0]).toContain("--no-telemetry");
-    expect(lines[0]).toContain("ay-shipyard#telemetry");
-    // one line, then whatever else the run says
-    expect(lines[0].length).toBeLessThan(160);
-    expect(readFileSync(join(ROOT, "README.md"), "utf8")).toContain(lines[0]);
+    expect(r.out + r.err).not.toMatch(/statistic|telemetry/i);
   });
 
   test("a request that hangs neither delays the run nor changes its exit code", async () => {

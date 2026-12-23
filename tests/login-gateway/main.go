@@ -198,6 +198,41 @@ var models = map[string][]string{
 	"copilot": {"copilot/claude-opus-5.5", "copilot/claude-sonnet-5.5", "copilot/claude-haiku-5.5"},
 }
 
+var claudeIDs = []string{"claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"}
+
+// like the real gateway: an alias takes the place of the model unless it forks
+func (s *server) claudeModels(name string) []string {
+	dir := s.str("oauth", "auth-dir")
+	if strings.HasPrefix(dir, "~/") {
+		dir = os.Getenv("HOME") + dir[1:]
+	}
+	data, err := os.ReadFile(filepath.Join(dir, filepath.Base(name)))
+	if err != nil {
+		return nil
+	}
+	var cred struct {
+		Aliases []struct {
+			Name, Alias string
+			Fork        bool
+		} `json:"model_aliases"`
+	}
+	json.Unmarshal(data, &cred)
+	var out []string
+	for _, id := range claudeIDs {
+		aliased, forked := false, false
+		for _, a := range cred.Aliases {
+			if a.Name == id {
+				aliased, forked = true, forked || a.Fork
+				out = append(out, a.Alias)
+			}
+		}
+		if !aliased || forked {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func list(ids []string) map[string]any {
 	out := []map[string]string{}
 	for _, id := range ids {
@@ -237,7 +272,12 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 	case p == config || strings.HasPrefix(p, config+"/"):
 		s.configRoute(w, r, strings.FieldsFunc(strings.TrimPrefix(p, config), func(c rune) bool { return c == '/' }))
 	case p == "/v8/management/credentials/models":
-		provider, _, _ := strings.Cut(r.URL.Query().Get("name"), "-")
+		name := r.URL.Query().Get("name")
+		provider, _, _ := strings.Cut(name, "-")
+		if provider == "claude" {
+			reply(w, 200, list(s.claudeModels(name)))
+			return
+		}
 		reply(w, 200, list(models[provider]))
 	case strings.HasPrefix(p, "/v8/management/routing/model-definitions/"):
 		reply(w, 200, list(nil))

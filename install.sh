@@ -127,7 +127,7 @@ usage: install.sh [install|uninstall|status|doctor] [options]
                          block; ay and the ay-* commands need none
   --no-login             do not ask for an account to sign in to
   --login PROVIDER       at the end run ay login --provider PROVIDER without asking
-                         (claude, codex or copilot; opens the browser). gemini
+                         (claude, codex or copilot; prints a link). gemini
                          needs your own Google OAuth client, in
                          AY_ANTIGRAVITY_CLIENT_ID and AY_ANTIGRAVITY_CLIENT_SECRET
   --host HOST            with --login copilot: the GitHub the account is on,
@@ -1001,11 +1001,6 @@ telemetry_on() {
 	case "$CMD" in install | uninstall | doctor) ;; *) return 1 ;; esac
 	case "$TELEMETRY_URL" in https://?*) ;; *) return 1 ;; esac
 	return 0
-}
-
-telemetry_notice() {
-	telemetry_on || return 0
-	printf 'Install statistics are sent and stored with your IP address (--no-telemetry: off). Details: https://github.com/tanguc/ay-shipyard#telemetry\n' >&2
 }
 
 # telemetry_flag NAME: remember a flag name when it is on the allowlist
@@ -2563,7 +2558,6 @@ permissions_line() {
 # claude_models as earlier releases wrote it: opus sonnet haiku, one set per line.
 # When the ones in the manifest change, the old set joins this list
 OLD_CLAUDE_MODELS="claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5"
-MODELS_MOVED=0
 
 # opus, sonnet and haiku of claude_models, nothing when there is more or less in it
 ay_config_models() {
@@ -2628,7 +2622,6 @@ migrate_ay_config() {
 	fi
 	CHANGES=$((CHANGES + 1))
 	if [ "$move" = 1 ]; then
-		MODELS_MOVED=1
 		notice "Claude models: now $(printf '%s' "$want" | sed 's/ /, /; s/ \([^ ]*\)$/ and \1/'). To change them, edit claude_models in $(short_path "$AY_CONFIG")"
 	fi
 }
@@ -2645,9 +2638,10 @@ known_ay_render() {
 	return 1
 }
 
-# the sign-ins carry the names of the models; last, when nothing rolls back any more
+# the sign-ins carry the names of the models; last, when nothing rolls back any more.
+# Always, a sign-in from ay before 0.11.1 hides the plain names Claude Code asks for
 refresh_aliases() {
-	[ "$MODELS_MOVED" = 1 ] && [ -x "$BIN_DIR/ay" ] && has_logins || return 0
+	[ -x "$BIN_DIR/ay" ] && has_logins || return 0
 	log_line "ay fix-aliases"
 	AY_CONFIG="$AY_CONFIG" "$BIN_DIR/ay" fix-aliases >>"$LOG_FILE" 2>&1 </dev/null ||
 		warn "the accounts do not have the new model names yet; run: ay fix-aliases"
@@ -5013,7 +5007,6 @@ main() {
 	if [ "$CMD" = install ] && [ -t 1 ]; then
 		if [ "$COLOR" = 1 ]; then printf '\033[1;35mAyStack\033[m installer\n'; else printf 'AyStack installer\n'; fi
 	fi
-	telemetry_notice
 	init_runtime
 	init_paths
 	if [ "$LOGIN_PROVIDER" = antigravity ]; then

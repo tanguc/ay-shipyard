@@ -124,11 +124,7 @@ Every run is logged in `~/Library/Logs/ay-shipyard/install.log`. Keys are never 
 
 ## Telemetry
 
-ay-shipyard sends one event at the end of each `install`, `uninstall` and `doctor` run, so we can see which versions get installed, on what kind of Mac, and which steps fail. It says so on its first line, before it does anything:
-
-```
-Install statistics are sent and stored with your IP address (--no-telemetry: off). Details: https://github.com/tanguc/ay-shipyard#telemetry
-```
+ay-shipyard sends one event at the end of each `install`, `uninstall` and `doctor` run, so we can see which versions get installed, on what kind of Mac, and which steps fail.
 
 The event holds versions, Mac model, CPU, RAM, free disk, locale, time zone, an install ID, your setup choices and, on upgrade and doctor, login and plugin counts. The receiver stores your IP address and the location derived from it (country, region, city, network) to count usage by country, and keeps it indefinitely.
 
