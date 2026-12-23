@@ -17,7 +17,7 @@ Before changing anything it checks every target. A binary, config, plist or app 
 
 ## Config files
 
-A config ay-shipyard wrote and you didn't touch is updated in place when a later run has something new for it. A config you edited is kept; the new version goes next to it as `config.yaml.new`, and the run says so. A run with nothing new leaves an edited config alone and writes no `.new` file. The ay config is the exception for what `ay login` writes: when the only differences from what the installer wrote are the `accounts:` block and `claude-*` entries under `profiles:`, the file stays as it is, the installer records its new hash, `doctor` doesn't warn about it and no `.new` file is written, even when a later release has new defaults for it (the run says they were not merged). Any other edit of the ay config is an edit of yours as before. An ay config recorded by an older ay-shipyard has no record of what it looked like, so there a `.new` can still appear when a release has something new. The gateway may rewrite its config when it starts (an older gateway fills in a missing `server-id` and drops comments). The installer writes a `server-id` up front, and if the file still changes during the restart it records the gateway's version instead of treating it as your edit. Configs are mode 0600.
+A config ay-shipyard wrote and you didn't touch is updated in place when a later run has something new for it. A config you edited is kept; the new version goes next to it as `config.yaml.new`, and the run says so. A run with nothing new leaves an edited config alone and writes no `.new` file. The ay config is the exception for what `ay login` writes: when the only differences from what the installer wrote are the `accounts:` block, the `default:` and `claude-*`, `codex-*`, `copilot-*` or `gemini-*` entries under `profiles:`, the file stays as it is, the installer records its new hash, `doctor` doesn't warn about it and no `.new` file is written, even when a later release has new defaults for it (the run says they were not merged). Any other edit of the ay config is an edit of yours as before. An ay config recorded by an older ay-shipyard has no record of what it looked like, so there a `.new` can still appear when a release has something new. The gateway may rewrite its config when it starts (an older gateway fills in a missing `server-id` and drops comments). The installer writes a `server-id` up front, and if the file still changes during the restart it records the gateway's version instead of treating it as your edit. Configs are mode 0600.
 
 ## Idempotency
 
@@ -41,7 +41,7 @@ export PATH="$HOME/.local/bin:$PATH"
 # <<< ay-shipyard <<<
 ```
 
-`ay` and the `ay-<name>` commands need nothing more. With `--shell-functions`, and when `ay` is installed, the block also holds the `ay shell-init` line, which defines the ay shell functions (one per profile, named after the config's `shell_prefix`):
+`ay` and the `ay-*` commands need nothing more. With `--shell-functions`, and when `ay` is installed, the block also holds the `ay shell-init` line, which defines the ay shell functions (one per profile, named after the config's `shell_prefix`):
 
 ```sh
 # >>> ay-shipyard >>>
@@ -54,7 +54,7 @@ command -v ay >/dev/null && eval "$(ay shell-init zsh)"
 
 ## Sign-in
 
-The question at the end of an install, or `--login`, runs the installed `~/.local/bin/ay login` with `AY_CONFIG` set to the config it wrote and its output shown as it comes. It runs only when `ay` is installed and the gateway answers `/v1/models`; otherwise, and with `--yes`, `--no-login` or no terminal, the installer prints ``Next: run `ay login` to sign in`` and `After sign-in, run: ay`. Ctrl-C ends `ay login`, not the installer, and whatever `ay login` exits with, the install keeps its own exit code. The sign-in itself (browser, account name, pin) is `ay`'s, see its README.
+The question at the end of an install, or `--login`, runs the installed `~/.local/bin/ay login` with `AY_CONFIG` set to the config it wrote and its output shown as it comes. It runs only when `ay` is installed and the gateway answers `/v1/models`; otherwise, and with `--yes`, `--no-login` or no terminal, the installer prints ``Next: run `ay login` to sign in`` and `After sign-in, run: ay, or the account's own command, such as ay-claude-work or ay-codex-work`. Ctrl-C ends `ay login`, not the installer, and whatever `ay login` exits with, the install keeps its own exit code. The sign-in itself (provider, browser, account name, pin, models) is `ay`'s, see its README. `--login gemini` stops the run before it changes anything unless `AY_ANTIGRAVITY_CLIENT_ID` and `AY_ANTIGRAVITY_CLIENT_SECRET` are set or the ay config already has a Gemini account.
 
 ## LaunchAgents
 
@@ -85,8 +85,8 @@ At runtime ay-gateway creates `~/.ay-gateway/kv.db`, shadow copies of loaded plu
 
 Uninstall stops the agents, removes every file in the state manifest (newest first), restores backups of files it had taken over, removes the rc block and the directories it created once they are empty, then deletes its own state and log.
 
-- A file changed since install is kept and reported, and the state manifest stays so a later `uninstall --force` can finish. A recorded `ay-<name>` link that is no longer a link to `ay` counts as changed.
-- When the `ay` it removes is the one it installed, the `ay-<name>` links `ay login` made after the install go too: symlinks in the bin dir whose target is `ay` (or the path of that `ay`). Regular files and links to anything else stay.
+- A file changed since install is kept and reported, and the state manifest stays so a later `uninstall --force` can finish. A recorded `ay-*` link that is no longer a link to `ay` counts as changed.
+- When the `ay` it removes is the one it installed, the `ay-*` links `ay login` made after the install go too: symlinks in the bin dir whose target is `ay` (or the path of that `ay`). Regular files and links to anything else stay.
 - ay-bar is quit before its app is removed, only when it runs from the installed path. An `AyBar.app` from an earlier ay-shipyard is removed the same way.
 - Configs, the management key file and the auth dir are kept unless `--purge`. The copy of the client key in `~/.config/aybar/gateway.json` goes, unless you edited it. `~/.local/share/ay-shipyard/kept.tsv` lists what stayed, so a later install, or `uninstall --purge` on its own, still knows ay-shipyard made it. A kept gateway config still starts with the `# written by ay-shipyard` header, so a later install reuses it, with the same client key.
 - `--purge` deletes only what ay-shipyard created: an auth dir that existed before, or a config that was yours before `--adopt`, is left in place and reported. It takes ay-bar's own `settings.json`, `status.json` and its logs (`~/Library/Logs/AyBar`, `~/Library/Logs/ay-bar`) too when the installer created `~/.aybar`.

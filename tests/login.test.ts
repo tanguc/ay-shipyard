@@ -161,6 +161,24 @@ describe("sign in at the end of the install", () => {
     expect(sb.callsOf("ay")).toEqual([`ay\tlogin --provider codex --yes\tAY_CONFIG=${sb.h(".config/ay/config.yaml")}\tstdin_tty=0`]);
   });
 
+  test("--login gemini needs a Google OAuth client, or a config that has such an account", () => {
+    const sb = box();
+    fakeAy(sb);
+    const none = sb.run(args(sb, "--yes", "--login", "gemini"), onPath(sb));
+    expect(none.code).not.toBe(0);
+    expect(none.err).toContain("--login gemini needs your own Google OAuth client: set AY_ANTIGRAVITY_CLIENT_ID and AY_ANTIGRAVITY_CLIENT_SECRET");
+    expect(sb.exists(".config/ay-gateway")).toBe(false);
+    const half = sb.run(args(sb, "--yes", "--login", "antigravity"), { ...onPath(sb), AY_ANTIGRAVITY_CLIENT_ID: "x" });
+    expect(half.err).toContain("client: set AY_ANTIGRAVITY_CLIENT_SECRET");
+    expect(sb.callsOf("ay")).toEqual([]);
+    const both = sb.run(args(sb, "--yes", "--login", "gemini"), { ...onPath(sb), AY_ANTIGRAVITY_CLIENT_ID: "x", AY_ANTIGRAVITY_CLIENT_SECRET: "y" });
+    expect(both.code).toBe(0);
+    expect(both.out).toContain("fake ay: login --provider antigravity --yes");
+    mkdirSync(sb.h(".config/ay"), { recursive: true });
+    writeFileSync(sb.h(".config/ay/config.yaml"), "version: 1\naccounts:\n  gemini-foo:\n    provider: antigravity\n");
+    expect(sb.run(args(sb, "--yes", "--login", "gemini"), onPath(sb)).code).toBe(0);
+  });
+
   test("--login=PROVIDER works too", () => {
     const sb = box();
     fakeAy(sb);
@@ -221,7 +239,7 @@ describe("sign in at the end of the install", () => {
 
   test("the flags are checked", () => {
     const sb = box();
-    expect(sb.run(args(sb, "--login", "gemini")).code).toBe(2);
+    expect(sb.run(args(sb, "--login", "grok")).code).toBe(2);
     expect(sb.run(args(sb, "--login")).code).toBe(2);
     expect(sb.run(args(sb, "--login", "claude", "--no-login")).code).toBe(2);
     expect(sb.run(["status", "--no-login"]).code).toBe(2);
@@ -442,13 +460,12 @@ describe("README", () => {
 
   test("ay-bulkhead is not said to refuse a config without a scope", () => {
     expect(readme).not.toContain("refuses a configuration without at least one scope");
-    expect(readme).toContain("`ay login` turns it on with the first Claude pin");
+    expect(readme).toContain("`ay login` turns it on with the first account");
   });
 
   test("the shell-init line and the next-step lines are the ones the installer prints", () => {
     expect(doc("behavior.md")).toContain('command -v ay >/dev/null && eval "$(ay shell-init zsh)"');
     expect(readme).toContain("Next: run `ay login` to sign in");
-    expect(readme).toContain("After sign-in, run: ay");
     expect(readFileSync(INSTALL, "utf8")).toContain("After sign-in, run: ay");
     expect(readme).toContain("Sign in to an account now? [Y/n]");
     expect(readFileSync(INSTALL, "utf8")).toContain('ask_tty "Sign in to an account now?" y');

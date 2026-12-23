@@ -2,7 +2,7 @@
 
 One command that installs, updates and removes AyStack on a Mac: Claude Code on several AI accounts, through a gateway that runs on your own machine.
 
-You sign in to each account once. Then `ay` starts Claude Code on your default account and `ay-work` on the one you named work, and a menu bar app shows how much of each limit is left. Everything goes into your home folder and the Applications folder, the installer keeps a list of every file it writes, and `uninstall` takes them out again.
+You sign in to each account once. Then `ay` starts Claude Code on your default account, `ay-claude-work` on the Claude account you named work and `ay-codex-work` on the ChatGPT one, and a menu bar app shows how much of each limit is left. Everything goes into your home folder and the Applications folder, the installer keeps a list of every file it writes, and `uninstall` takes them out again.
 
 ## Quick start
 
@@ -28,12 +28,12 @@ On the way it asks up to five questions:
 | `Let Claude Code run commands and edit files without asking you each time?` | no, Claude Code asks you first |
 | whether to add `~/.local/bin` to your `PATH`, which `ay` needs to work by name | no, it prints the line to add |
 | `Install Claude Code now?`, or `Update` when yours is older than 2.1.354 | yes, with Anthropic's own installer |
-| `Sign in to an account now? [Y/n]` | yes, `ay login` opens your browser and names the account from its email |
+| `Sign in to an account now? [Y/n]` | yes, `ay login` asks for Claude, ChatGPT / Codex or GitHub Copilot, opens your browser and names the account from its email |
 
 Then open a new terminal, so the `PATH` change counts, and:
 
-1. Run `ay`. It starts Claude Code on the first Claude account you signed in.
-2. Run `ay login work` to add another account under the name work, then `ay-work` to use it (`ay work` does the same).
+1. Run `ay`. It starts Claude Code on the first account you signed in.
+2. Run `ay login` to add another one. A Claude account you call work then has the command `ay-claude-work`, a ChatGPT account `ay-codex-work`, a Copilot account `ay-copilot-work`.
 3. Run `open -a ay-bar` for the menu bar app.
 
 To see what the installer would do without changing anything, run it with `-s -- --dry-run` after `bash`. To check the script before running it:
@@ -50,7 +50,7 @@ bash install.sh
 | Component | What it does | Needs |
 | --- | --- | --- |
 | [ay-gateway](https://github.com/tanguc/ay-gateway) | holds your accounts and passes requests to them; runs in the background on `127.0.0.1:8317` | macOS 12 |
-| [ay-bulkhead](https://github.com/tanguc/ay-bulkhead) | gateway plugin that keeps the accounts apart. `ay login` turns it on with the first Claude pin | macOS 12 |
+| [ay-bulkhead](https://github.com/tanguc/ay-bulkhead) | gateway plugin that keeps the accounts apart. `ay login` turns it on with the first account | macOS 12 |
 | [ay](https://github.com/tanguc/ay) | the command you type | macOS 12 |
 | [ay-bar](https://github.com/tanguc/ay-bar) | menu bar app | macOS 15, skipped on an older one |
 | [ay-logbook](https://github.com/tanguc/ay-logbook) | archives every request and response. Only when you ask for it | macOS 12 |
@@ -107,7 +107,7 @@ curl -fsSL https://ay.sergentanguc.com/download | bash -s -- doctor
 | You see | Fix |
 | --- | --- |
 | `ay: command not found` | open a new terminal. If it stays, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` |
-| ``Next: run `ay login` to sign in`` | no account was added yet. Do that, then as the next line says: `After sign-in, run: ay` |
+| ``Next: run `ay login` to sign in`` | no account was added yet. Do that, then run `ay` |
 | `... exists and was not installed by ay-shipyard` | something of yours is at that path. `--adopt` backs it up and takes over, `uninstall` puts it back |
 | `port 8317 is already in use` | another program has the port. Stop it, or pass `--port 8417` |
 | `the gateway does not answer on port 8317` | read `~/Library/Logs/ay-gateway/gateway.err.log`, then run the install command again |

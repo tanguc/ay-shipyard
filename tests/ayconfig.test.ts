@@ -39,14 +39,17 @@ const INVENTORY = ".local/share/ay-shipyard/manifest.tsv";
 
 // what ay login does to the file: yaml.v3 writes it back with the blank lines gone,
 // an accounts block before profiles and a claude-<name> profile at the end
-function ayLogin(sb: Sandbox, name = "acme") {
+function ayLogin(sb: Sandbox, name = "acme", provider = "claude") {
+  const key = provider === "claude" ? name : `${provider}-${name}`;
   const text = sb
     .read(CONFIG)
     .split("\n")
     .filter((l) => l.trim() !== "")
-    .join("\n");
-  const accounts = `accounts:\n  # written by ay login\n  ${name}:\n    provider: claude\n    gateway: main\n    email: jane@acme.example\nprofiles:\n`;
-  const profile = `  # written by ay login ${name}\n  claude-${name}:\n    account: ${name}\n    models:\n      opus: '{opus}'\n      sonnet: '{sonnet}'\n      haiku: '{haiku}'\n      main: '{opus}'\n    key_sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n`;
+    .join("\n")
+    // the first login also sets the default, right after version
+    .replace(/^version: 1\n(?!# the profile plain ay runs)/m, `version: 1\n# the profile plain ay runs, change it with ay default <name>\ndefault: ${provider}-${name}\n`);
+  const accounts = `accounts:\n  # written by ay login\n  ${key}:\n    provider: ${provider}\n    gateway: main\n    email: jane@acme.example\nprofiles:\n`;
+  const profile = `  # written by ay login ${key}\n  ${provider}-${name}:\n    account: ${key}\n    models:\n      opus: '{opus}'\n      sonnet: '{sonnet}'\n      haiku: '{haiku}'\n      main: '{opus}'\n    key_sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n`;
   writeFileSync(sb.h(CONFIG), text.replace("profiles:", accounts.trimEnd()) + "\n" + profile);
 }
 
@@ -70,6 +73,18 @@ describe("the ay config after ay login", () => {
     const d = sb.run(["doctor"]);
     expect(d.out).not.toContain(`changed since install: ${sb.h(CONFIG)}`);
   });
+
+  for (const provider of ["codex", "copilot", "gemini"]) {
+    test(`a ${provider} account's profile is not a user edit either`, () => {
+      const sb = box();
+      expect(sb.run(args(sb)).code).toBe(0);
+      ayLogin(sb, "acme", provider);
+      const r = sb.run(args(sb, NEW_MODELS));
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("ay login changed it");
+      expect(sb.exists(CONFIG + ".new")).toBe(false);
+    });
+  }
 
   test("doctor accepts the login edit even before the next install run", () => {
     const sb = box();
@@ -231,6 +246,12 @@ profiles:
     expect(core(t)).toContain("glm:");
     expect(core(t)).not.toContain("claude-work");
     expect(core(t)).not.toContain("key_sha256");
+  });
+
+  test("drops the default and the profiles of every provider's accounts", () => {
+    const t = base.replace("version: 1\n", "version: 1\n# the profile plain ay runs\ndefault: codex-work\n") + ["codex", "copilot", "gemini"].map((p) => `  # written by ay login\n  ${p}-work:\n    account: ${p}-work\n    window: 250000\n`).join("");
+    expect(core(t)).toBe(core(base));
+    expect(core(`${base}  codex:\n    model: m\n`)).toContain("  codex:");
   });
 
   test("a profile called claude, or claudeish, stays", () => {

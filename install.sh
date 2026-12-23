@@ -114,10 +114,12 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --yes                  non-interactive; answers yes to confirmations, never to sudo
   --modify-rc            add the PATH block to the shell rc file without asking
   --shell-functions      also add the ay shell-init line (shell functions) to that
-                         block; ay and the ay-<name> commands need none
+                         block; ay and the ay-* commands need none
   --no-login             do not offer to sign in to an account at the end
   --login PROVIDER       at the end run ay login --provider PROVIDER without asking
-                         (claude, codex, copilot or antigravity; opens the browser)
+                         (claude, codex or copilot; opens the browser). gemini
+                         needs your own Google OAuth client, in
+                         AY_ANTIGRAVITY_CLIENT_ID and AY_ANTIGRAVITY_CLIENT_SECRET
   --no-claude-code       do not offer to install or update Claude Code
   --skip-permissions     let Claude Code run commands and edit files without asking;
                          goes into a new ay config only (default: it asks)
@@ -586,8 +588,8 @@ parse_args() {
 		exit 2
 	fi
 	if [ -n "$LOGIN_PROVIDER" ]; then
-		case "$LOGIN_PROVIDER" in claude | codex | copilot | antigravity) ;; *)
-			printf 'error: --login takes claude, codex, copilot or antigravity\n' >&2
+		case "$LOGIN_PROVIDER" in claude | codex | copilot) ;; gemini | antigravity) LOGIN_PROVIDER=antigravity ;; *)
+			printf 'error: --login takes claude, codex or copilot\n' >&2
 			exit 2
 			;;
 		esac
@@ -2519,8 +2521,9 @@ NEW_FILES=""
 GW_CHANGED=0
 GW_WAS_INSTALLED=0
 
-# the ay config without what ay login writes: the accounts block and the claude-*
-# entries under profiles, with the comments that head them. ay rewrites the whole
+# the ay config without what ay login writes: the default, the accounts block and the
+# claude-*, codex-*, copilot-* and gemini-* entries under profiles, with the comments
+# that head them. ay rewrites the whole
 # file and loses the blank lines and the indentation of comments, so those are
 # dropped here too; any other comment still counts
 ay_config_core() {
@@ -2536,7 +2539,7 @@ ay_config_core() {
 		/^[^ \t-]/ {
 			top = $0; sub(/[ \t]*:.*$/, "", top); gsub(/["'"'"']/, "", top)
 			pind = -1; pskip = 0
-			if (top == "accounts") { skip = 1; held = ""; next }
+			if (top == "accounts" || top == "default") { skip = 1; held = ""; next }
 			skip = 0; flush(); print; next
 		}
 		skip { held = ""; next }
@@ -2545,7 +2548,7 @@ ay_config_core() {
 			if (pind < 0) pind = ind
 			if (ind == pind) {
 				k = substr($0, ind + 1); sub(/[ \t]*:.*$/, "", k); gsub(/["'"'"']/, "", k)
-				pskip = (k ~ /^claude-/)
+				pskip = (k ~ /^(claude|codex|copilot|gemini)-/)
 			}
 			if (pskip) { held = ""; next }
 			flush(); print; next
@@ -2610,7 +2613,7 @@ put_config() {
 		[ -n "$last" ] || last=$rec
 		if [ "$dst" = "$AY_CONFIG" ] && [ "$origin" = created ] && [ "$rec" != "$cur" ]; then
 			# ay login rewrites the ay config; when it only added accounts and
-			# claude-* profiles, the file is still ours: keep it, record it, no .new
+			# their profiles, the file is still ours: keep it, record it, no .new
 			[ -n "$lastcore" ] || [ "$last" != "$new" ] || lastcore=$(ay_config_core_sha "$rendered")
 			curcore=$(ay_config_core_sha "$dst")
 			if [ -n "$lastcore" ] && [ "$curcore" = "$lastcore" ]; then
@@ -3579,11 +3582,11 @@ login_hint() {
 	case "$(ay_reach)" in
 	ok)
 		say "Next: run \`ay login\` to sign in"
-		say "After sign-in, run: ay"
+		say "After sign-in, run: ay, or the account's own command, such as ay-claude-work or ay-codex-work"
 		;;
 	new)
 		say "Next: open a new terminal and run \`ay login\` to sign in"
-		say "After sign-in, run: ay"
+		say "After sign-in, run: ay, or the account's own command, such as ay-claude-work or ay-codex-work"
 		;;
 	*)
 		say "$BIN_DIR is not on your PATH, so ay only runs by its full path until you add the line above"
@@ -3591,6 +3594,17 @@ login_hint() {
 		say "After sign-in, run: $BIN_DIR/ay"
 		;;
 	esac
+}
+
+# what ay login needs for Gemini: a Google OAuth client in the environment, or an
+# account that is already in the ay config. Prints what is missing
+gemini_missing() {
+	local missing=""
+	if [ -f "$AY_CONFIG" ] && grep -Eq '^[^#]*provider:[ "'"'"']*antigravity' "$AY_CONFIG"; then return 1; fi
+	[ -n "${AY_ANTIGRAVITY_CLIENT_ID:-}" ] || missing=AY_ANTIGRAVITY_CLIENT_ID
+	[ -n "${AY_ANTIGRAVITY_CLIENT_SECRET:-}" ] || missing="${missing:+$missing and }AY_ANTIGRAVITY_CLIENT_SECRET"
+	[ -n "$missing" ] || return 1
+	printf '%s' "$missing"
 }
 
 # ay login with the installed ay and the ay config this run wrote. A failure
@@ -4322,6 +4336,7 @@ cmd_doctor() {
 }
 
 main() {
+	local missing
 	TELEMETRY_START=$SECONDS
 	parse_args "$@"
 	load_manifest
@@ -4329,6 +4344,9 @@ main() {
 	telemetry_notice
 	init_runtime
 	init_paths
+	if [ "$LOGIN_PROVIDER" = antigravity ]; then
+		! missing=$(gemini_missing) || refuse "--login gemini needs your own Google OAuth client: set $missing"
+	fi
 	telemetry_on && telemetry_snapshot
 	detect_platform
 	case "$CMD" in
