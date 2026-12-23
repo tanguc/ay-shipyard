@@ -1,5 +1,9 @@
 # ay-shipyard
 
+<p align="center">
+  <img src="docs/images/ay-shipyard-card.svg" alt="ay-shipyard: The installer for ay and everything that comes with it." width="544">
+</p>
+
 One command that installs, updates and removes AyStack on a Mac: Claude Code on several AI accounts, through a gateway that runs on your own machine.
 
 You sign in to each account once. Then `ay` starts Claude Code on your default account, `ay-claude-work` on the Claude account you named work and `ay-codex-work` on the ChatGPT one, and a menu bar app shows how much of each limit is left. Everything goes into your home folder and the Applications folder, the installer keeps a list of every file it writes, and `uninstall` takes them out again.
