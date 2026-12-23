@@ -1,11 +1,12 @@
 name: manifest-cascade
 
-# daily: point the manifest at each component's latest release (versions and
+# every 20 minutes: point the manifest at each component's latest release (versions and
 # sha256 from its checksums.txt), test, commit fix(manifest): ... to main and
-# release in the same run
+# release in the same run. With nothing new it ends after the update job, on
+# Linux. A release above <component>.max_version is left out with a warning
 on:
   schedule:
-    - cron: '41 5 * * *'
+    - cron: '7,27,47 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -85,7 +86,7 @@ jobs:
             exit 0
           fi
           git commit -m "$MESSAGE"
-          # main moved since the run started: give up, tomorrow's run starts over
+          # main moved since the run started: give up, the next run starts over
           git push origin "HEAD:${GITHUB_REF_NAME}"
           tag="$(bash .github/scripts/next-version.sh)"
           if [[ -z "$tag" ]] || git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
