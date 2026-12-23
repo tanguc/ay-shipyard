@@ -563,7 +563,7 @@ describe("telemetry gateway usage", () => {
 
 describe("telemetry docs", () => {
   const readme = readFileSync(join(INSTALL, "../README.md"), "utf8");
-  const section = readme.slice(readme.indexOf("## Telemetry"), readme.indexOf("## Side effects"));
+  const section = readme.slice(readme.indexOf("## Telemetry"), readme.indexOf("## AyStack"));
 
   test("the README lists every field, and only those", () => {
     const rows = [...section.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);

@@ -1,0 +1,95 @@
+# What it changes on your Mac
+
+What the installer does to your Mac, step by step. Read it before running it on a machine that already has a gateway.
+
+## sudo
+
+A per-user install never calls sudo. The installer refuses to run as root (files in your home would end up owned by root) unless `--allow-root`. When a target outside your home isn't writable, like `/Applications` for a standard user or `--prefix /usr/local`, it asks, falls back or stops:
+
+- ay-bar: on a terminal it asks once whether sudo may copy ay-bar into `/Applications`, and says why. Yes runs `sudo -v` (your password, once) and one `sudo` copy; no, or a run without a terminal or with `--yes`, puts ay-bar in `~/Applications` instead. `--use-sudo` says yes up front.
+- A `--prefix` outside your home stops with an explanation before anything changes, unless `--use-sudo`.
+
+With sudo allowed it runs `sudo -v` once and then one `sudo` command per step, printing why. Nothing under HOME is ever done with sudo; a directory in your home you can't write is reported as a permission problem. Files installed with sudo are marked in the state manifest; uninstall asks on a terminal before removing them with sudo, and otherwise needs `--use-sudo`.
+
+## Existing installs
+
+Before changing anything it checks every target. A binary, config, plist or app at one of its paths that isn't in its state manifest stops the install, as does a loaded job with ay-shipyard's label that isn't from its plist, a Homebrew service running a gateway, or anything else listening on the port (`lsof -nP -iTCP:<port> -sTCP:LISTEN`; the message names the process). With `--adopt` it backs the files up under `~/.local/share/ay-shipyard/backups/adopted/`, boots out a foreign job before replacing its plist, and uninstall later puts the originals back and loads the job again if it was loaded. A foreign config is never rewritten, even when adopted: it is kept as is and used, and its client key is not printed. `--adopt` still refuses a LaunchAgent that runs the gateway with a config at another path, and a job loaded from a plist somewhere else, because taking those over would change which config runs.
+
+## Config files
+
+A config ay-shipyard wrote and you didn't touch is updated in place when a later run has something new for it. A config you edited is kept; the new version goes next to it as `config.yaml.new`, and the run says so. A run with nothing new leaves an edited config alone and writes no `.new` file. The ay config is the exception for what `ay login` writes: when the only differences from what the installer wrote are the `accounts:` block and `claude-*` entries under `profiles:`, the file stays as it is, the installer records its new hash, `doctor` doesn't warn about it and no `.new` file is written, even when a later release has new defaults for it (the run says they were not merged). Any other edit of the ay config is an edit of yours as before. An ay config recorded by an older ay-shipyard has no record of what it looked like, so there a `.new` can still appear when a release has something new. The gateway may rewrite its config when it starts (an older gateway fills in a missing `server-id` and drops comments). The installer writes a `server-id` up front, and if the file still changes during the restart it records the gateway's version instead of treating it as your edit. Configs are mode 0600.
+
+## Idempotency
+
+A second run with nothing new downloads nothing, restarts nothing, rewrites nothing and prints `nothing to do`.
+
+## Upgrades
+
+A new binary is copied to a temp file in the target directory and renamed over the old one. The previous version is kept in `~/.local/share/ay-shipyard/backups/prev/`. The gateway is restarted (`launchctl kickstart -k`) and must answer `GET /v1/models` with the client key within 20 seconds. If it doesn't, every file the run replaced or added is restored, the state file goes back to what it was, the gateway is restarted again and the run exits 1.
+
+## Downloads
+
+Every archive's SHA-256 must match both the release's `checksums.txt` and the pin in the manifest; on a mismatch nothing is installed. A plugin's `compat.txt` must name the gateway being installed. Everything is downloaded, verified, unpacked and built in a temp directory before the first file in your home changes. Archives (tar.gz and zip) with absolute or `..` paths are refused, binaries must be Mach-O files for this CPU, and ay-bar must carry the bundle id `com.tanguc.aybar`. Every component is a plain download from its public GitHub release, and a GitHub token in your environment is not used. Only `https://` and `file://` URLs are followed. Quarantine flags are left as they are (see [approvals.md](approvals.md)). Release binaries are ad-hoc signed by their own release jobs; binaries and dylibs built locally are ad-hoc signed by the installer (`codesign -s - --force`). The installer checks the CPU (arm64 or x86_64, and installs the arm64 build when the shell runs under Rosetta) and the minimum macOS version per component; a default component this Mac is too old for (ay-bar needs macOS 15) is skipped with a note.
+
+## PATH and shell functions
+
+One marked block in your rc file (`~/.zshrc` for zsh, the default, or `~/.bash_profile` for bash) holds the PATH line, which is there when `~/.local/bin` isn't on PATH:
+
+```sh
+# >>> ay-shipyard >>>
+export PATH="$HOME/.local/bin:$PATH"
+# <<< ay-shipyard <<<
+```
+
+`ay`, `ay <name>` and the `ay-<name>` commands need nothing more. With `--shell-functions`, and when `ay` is installed, the block also holds the `ay shell-init` line, which defines the ay shell functions (one per profile, named after the config's `shell_prefix`):
+
+```sh
+# >>> ay-shipyard >>>
+export PATH="$HOME/.local/bin:$PATH"
+command -v ay >/dev/null && eval "$(ay shell-init zsh)"
+# <<< ay-shipyard <<<
+```
+
+(`bash` instead of `zsh` in a bash rc file.) The installer asks on a terminal, adds the lines with `--modify-rc`, and with `--yes` alone only prints them. The block is added once, and a later `--shell-functions` run that finds it without the `ay shell-init` line adds only that line inside it; a rc file that already has an `ay shell-init` line of yours gets none. A block from an earlier release that already has the line keeps it. Uninstall removes the whole block and nothing else, restoring the file byte for byte (including a missing final newline, and deleting the file if the installer created it). An rc file that is a symlink, for example one managed by a dotfiles tool, is never written through.
+
+## Sign-in
+
+The question at the end of an install, or `--login`, runs the installed `~/.local/bin/ay login` with `AY_CONFIG` set to the config it wrote and its output shown as it comes. It runs only when `ay` is installed and the gateway answers `/v1/models`; otherwise, and with `--yes`, `--no-login` or no terminal, the installer prints ``Next: run `ay login` to sign in`` and `After sign-in, run: ay`. Ctrl-C ends `ay login`, not the installer, and whatever `ay login` exits with, the install keeps its own exit code. The sign-in itself (browser, account name, pin) is `ay`'s, see its README.
+
+## LaunchAgents
+
+The labels are `com.tanguc.ay-gateway`, `com.tanguc.ay-logbook-writer` and `com.tanguc.ay-logbook-sender`. An install keeps the labels it was made with: an older install under other labels is upgraded and uninstalled under those, read from its state manifest. `AY_SHIPYARD_LABEL_PREFIX` sets another prefix for a fresh install (a throwaway label for a real launchd test, say); changing it on an installed machine needs an uninstall first. A job with another label, like a `local.ay-gateway` you run yourself, is never touched; only the port check notices it when it holds the same port. The installer writes the plist with absolute paths (launchd doesn't expand `~`), boots out a loaded job with the same label, then runs `launchctl bootstrap gui/<uid>` and `kickstart`, and waits for the health check. Uninstall boots the jobs out before it removes their binaries. When HOME or the install paths sit on an external volume it warns that launchd jobs may be denied access at login.
+
+## Secrets
+
+The client key is generated with `openssl rand -hex 24`, written only into the 0600 gateway config, never printed and never logged. The management key is described in [keys.md](keys.md) and is never printed. Health checks pass it to curl on stdin, not on the command line.
+
+## Failures
+
+Every step is logged to `~/Library/Logs/ay-shipyard/install.log`. A failure prints the step it stopped in. Each file is recorded in the state manifest right after it lands, so `uninstall` cleans up after a run that stopped halfway.
+
+## Builds
+
+Build mode runs `go build` (and Tuist and `xcodebuild` for ay-bar) in your checkouts with your Go settings, so Go uses its usual build cache and module cache and keeps its local telemetry counters under `~/Library/Application Support/go`. The outputs go to a temp directory, never into the checkout, except for ay-bar: Tuist generates its Xcode project inside the ay-bar checkout. Go is not allowed to download a newer toolchain on its own: when the installed Go is older than a `go.mod` asks for, the installer stops and says so.
+
+## The gateway's own files
+
+At runtime ay-gateway creates `~/.ay-gateway/kv.db`, shadow copies of loaded plugins in `<plugins.dir>/.shadow/`, `$TMPDIR/ay-pluginhost/`, and, when the control panel is on, `~/.config/ay-gateway/static/management.html`. The installer turns the control panel off. The gateway contacts upstream services at startup (model catalogs, client version checks); that is the gateway's behavior, not the installer's. ay-shipyard itself sends nothing anywhere except the release downloads and the one event described under [Telemetry](../README.md#telemetry). Installing or updating Claude Code runs Anthropic's own tools, which download from Anthropic.
+
+## Uninstall
+
+```sh
+./install.sh uninstall            # keep configs, credentials and data
+./install.sh uninstall --purge    # remove those too (asks, or --yes)
+```
+
+Uninstall stops the agents, removes every file in the state manifest (newest first), restores backups of files it had taken over, removes the rc block and the directories it created once they are empty, then deletes its own state and log.
+
+- A file changed since install is kept and reported, and the state manifest stays so a later `uninstall --force` can finish. A recorded `ay-<name>` link that is no longer a link to `ay` counts as changed.
+- When the `ay` it removes is the one it installed, the `ay-<name>` links `ay login` made after the install go too: symlinks in the bin dir whose target is `ay` (or the path of that `ay`). Regular files and links to anything else stay.
+- ay-bar is quit before its app is removed, only when it runs from the installed path. An `AyBar.app` from an earlier ay-shipyard is removed the same way.
+- Configs, the management key file and the auth dir are kept unless `--purge`. The copy of the client key in `~/.config/aybar/gateway.json` goes, unless you edited it. `~/.local/share/ay-shipyard/kept.tsv` lists what stayed, so a later install, or `uninstall --purge` on its own, still knows ay-shipyard made it. A kept gateway config still starts with the `# written by ay-shipyard` header, so a later install reuses it, with the same client key.
+- `--purge` deletes only what ay-shipyard created: an auth dir that existed before, or a config that was yours before `--adopt`, is left in place and reported. It takes ay-bar's own `settings.json`, `status.json` and its logs (`~/Library/Logs/AyBar`, `~/Library/Logs/ay-bar`) too when the installer created `~/.aybar`.
+- Service logs the agents wrote are removed; other files in the log directories are kept unless `--purge`.
+- Claude Code is never removed, whoever installed it.
+- `$TMPDIR/ay-pluginhost` is left alone, even with `--purge`: every gateway of the same user shares it.

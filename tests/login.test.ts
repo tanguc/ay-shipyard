@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BASH, INSTALL, Releases, ROOT, Sandbox, writeManifest } from "./helpers";
 
@@ -405,6 +405,7 @@ describe("shell-init line in the rc file, only with --shell-functions", () => {
 
 describe("README", () => {
   const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+  const doc = (name: string) => readFileSync(join(ROOT, "docs", name), "utf8");
   const quick = readme.slice(readme.indexOf("## Quick start"), readme.indexOf("## What it installs"));
 
   test("every option in --help has a row in the flag table", () => {
@@ -412,7 +413,8 @@ describe("README", () => {
     const flags = [...help.matchAll(/^ {2}(--[a-z-]+)/gm)].map((m) => m[1]);
     expect(flags).toContain("--login");
     expect(flags).toContain("--no-login");
-    for (const f of flags) expect(`${f}: ${readme.includes(`| \`${f}`)}`).toBe(`${f}: true`);
+    const options = doc("options.md");
+    for (const f of flags) expect(`${f}: ${options.includes(`| \`${f}`)}`).toBe(`${f}: true`);
   });
 
   test("the quick start is install, sign in, ay", () => {
@@ -444,7 +446,7 @@ describe("README", () => {
   });
 
   test("the shell-init line and the next-step lines are the ones the installer prints", () => {
-    expect(readme).toContain('command -v ay >/dev/null && eval "$(ay shell-init zsh)"');
+    expect(doc("behavior.md")).toContain('command -v ay >/dev/null && eval "$(ay shell-init zsh)"');
     expect(readme).toContain("Next: run `ay login` to sign in");
     expect(readme).toContain("After sign-in, run: ay");
     expect(readFileSync(INSTALL, "utf8")).toContain("After sign-in, run: ay");
@@ -452,7 +454,25 @@ describe("README", () => {
     expect(readFileSync(INSTALL, "utf8")).toContain('ask_tty "Sign in to an account now?" y');
   });
 
-  test("no em-dashes", () => {
-    expect(readme).not.toContain("\u2014");
+  test("every link to a file and its heading exists", () => {
+    const slug = (h: string) => h.toLowerCase().replace(/[^a-z0-9 -]/g, "").replaceAll(" ", "-");
+    const files = ["README.md", ...readdirSync(join(ROOT, "docs")).map((f) => `docs/${f}`)];
+    for (const f of files) {
+      for (const [, to] of readFileSync(join(ROOT, f), "utf8").matchAll(/\]\((?!https?:)([^)]+)\)/g)) {
+        const [path, anchor] = to.split("#");
+        const target = path ? join(ROOT, f, "..", path) : join(ROOT, f);
+        expect(`${f} -> ${to}: ${existsSync(target)}`).toBe(`${f} -> ${to}: true`);
+        if (!anchor) continue;
+        const heads = [...readFileSync(target, "utf8").matchAll(/^#+ (.+)$/gm)].map((m) => slug(m[1]));
+        expect(heads).toContain(anchor);
+      }
+    }
+  });
+
+  test("no em-dashes, and the app is ay-bar", () => {
+    for (const text of [readme, ...readdirSync(join(ROOT, "docs")).map(doc)]) {
+      expect(text).not.toContain("\u2014");
+      expect(text.replaceAll("AyBar.app", "").replaceAll("Logs/AyBar", "")).not.toContain("AyBar");
+    }
   });
 });

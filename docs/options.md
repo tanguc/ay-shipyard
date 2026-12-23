@@ -1,0 +1,46 @@
+# Commands and flags
+
+```
+install.sh [install|uninstall|status|doctor] [options]
+```
+
+`install` is the default. `status` lists what is installed and the state of each recorded LaunchAgent. `doctor` runs read-only checks: versions, Claude Code (a missing or old one is a warning), PATH, LaunchAgents loaded, the gateway answering `/v1/models` with the client key, the management key file and the management API, plugin signatures, quarantine flags not approved yet, files that changed since install (a changed config is a warning, any other file a failure). Neither command writes anything, not even the log.
+
+| Flag | Effect |
+| --- | --- |
+| `--components LIST` | comma-separated subset of `gateway,bulkhead,logbook,ay-bar,ay`; installed in that order whatever the order given |
+| `--source release\|build` | `release` (default): components with a release are downloaded, the others built from checkouts. `build`: everything from checkouts |
+| `--src-dir DIR` | parent of the checkouts: `DIR/ay-gateway`, `DIR/ay-bulkhead`, `DIR/ay-logbook`, `DIR/ay`, `DIR/ay-bar` (or `DIR/aybar`) |
+| `--src NAME=PATH` | build one component from this checkout, even when it has a release; repeatable, wins over `--src-dir` |
+| `--release-base-url URL` | a mirror of the releases, laid out as `URL/<repo>/v<version>/<asset>` (for example `URL/ay-gateway/v0.2.1/checksums.txt`); `https://` or `file://`. |
+| `--manifest FILE` | a component manifest instead of the one built into the script |
+| `--port N` | gateway port, default 8317, remembered for later runs |
+| `--prefix DIR` | binaries in `DIR/bin`, plugins in `DIR/share/ay-gateway/plugins`, default `~/.local`; remembered, and changing it needs an uninstall first |
+| `--logbook-receiver H` | `user@IP` of the logbook receiver; adds the logbook to the default components |
+| `--skip-permissions` | write `skip_permissions: true` into a new ay config, so Claude Code runs commands and edits files without asking (see [Permissions](components.md#permissions)) |
+| `--new-management-key` | make a new management key when its file is gone (see [keys.md](keys.md)) |
+| `--dry-run` | print every action and change nothing: no download, no build, no file, no log, no launchctl call that changes state |
+| `--yes` | never prompt (no sign-in question either); installs or updates Claude Code when needed; confirms `--purge`; does not edit your shell rc file, leaves permission prompts on and never agrees to sudo |
+| `--modify-rc` | add the PATH block to your shell rc file without asking |
+| `--shell-functions` | also put the `ay shell-init` line, which defines the ay shell functions, in that block; `ay`, `ay <name>` and the `ay-<name>` commands don't need them |
+| `--no-claude-code` | don't offer to install or update Claude Code |
+| `--no-login` | don't ask to sign in to an account at the end |
+| `--login PROVIDER` | at the end run `ay login --provider PROVIDER --yes` without asking; `claude`, `codex`, `copilot` or `antigravity` |
+| `--no-service` | write no LaunchAgents; the gateway is started by you |
+| `--adopt` | take over files of an install ay-shipyard didn't make, after backing them up |
+| `--force` | replace or remove files ay-shipyard wrote that were changed since |
+| `--purge` | uninstall also removes configs, credentials and data |
+| `--use-sudo` | allow sudo for a target outside your home that you can't write |
+| `--allow-root` | run as root anyway |
+| `--no-telemetry` | send no install statistics (see [Telemetry](../README.md#telemetry)) |
+
+Exit codes: 0 done, 1 failed while changing things (the state manifest lists what is there, `uninstall` removes it), 2 usage error, 3 refused before changing anything.
+
+## Environment variables
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `AY_TELEMETRY`, `DO_NOT_TRACK` | unset | turn the install statistics off (see [Telemetry](../README.md#telemetry)) |
+| `AY_SHIPYARD_HEALTH_TIMEOUT` | `20` | seconds to wait for the gateway to answer `/v1/models` |
+| `AY_SHIPYARD_APPLICATIONS_DIR` | `/Applications` | where ay-bar goes when writable |
+| `AY_SHIPYARD_LABEL_PREFIX` | `com.tanguc.` | LaunchAgent label prefix of a fresh install |
