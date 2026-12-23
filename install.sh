@@ -84,7 +84,7 @@ aybar.min_macos=15.0
 # ay CLI
 ay.release=github
 ay.version=0.11.1
-ay.max_version=0.11
+ay.max_version=0.12
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
