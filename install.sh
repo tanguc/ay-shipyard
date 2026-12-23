@@ -72,12 +72,11 @@ aybar.sha256.universal=a457b95cdc6bd70e8523d522052254d48fc542e7105740f85dc7f74c7
 aybar.bundle_id=com.tanguc.aybar
 aybar.min_macos=15.0
 
-# ay CLI; private repository, so downloads need GH_TOKEN or a signed-in gh
+# ay CLI
 ay.release=github
 ay.version=0.9.0
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
-ay.private=1
 ay.api=https://api.github.com/repos/tanguc/ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
@@ -127,9 +126,6 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --no-telemetry         send no install statistics (AY_TELEMETRY=0 or
                          DO_NOT_TRACK=1 do the same)
   -h, --help             this help
-
-The ay CLI is in a private repository: its download uses GH_TOKEN (or GITHUB_TOKEN)
-when set, otherwise gh when it is installed and signed in.
 EOF
 }
 

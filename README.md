@@ -24,10 +24,11 @@ That link redirects to the latest release on GitHub, and it records the IP addre
 curl -fsSL https://github.com/tanguc/ay-shipyard/releases/latest/download/install.sh | bash
 ```
 
-`checksums.txt` is at https://ay.sergentanguc.com/checksums.txt and next to `install.sh` in the GitHub release. The repository is private for now, so both links answer 404 until it goes public. Until then `install.sh` comes from its latest release through `gh`:
+`checksums.txt` is at https://ay.sergentanguc.com/checksums.txt and next to `install.sh` in the GitHub release. To read and check the script before running it:
 
 ```sh
-gh release download -R tanguc/ay-shipyard -p install.sh -p checksums.txt
+curl -fsSL -o install.sh https://ay.sergentanguc.com/download
+curl -fsSLO https://ay.sergentanguc.com/checksums.txt
 shasum -a 256 -c --ignore-missing checksums.txt
 bash install.sh --dry-run      # show what would happen
 bash install.sh                # the whole stack
@@ -63,15 +64,6 @@ When `ay` is installed, the installer looks for `claude` on your `PATH` and in `
 `--yes` does it without asking. Without a terminal and without `--yes` it only prints the command, and `--no-claude-code` skips the whole step. It never uses npm or sudo. If the command fails, or the version is still too old afterwards, the install still succeeds and says what to run by hand; a Homebrew install of Claude Code updates with `brew upgrade claude-code`.
 
 `uninstall` never removes Claude Code, even when this step installed it. Anthropic's [setup page](https://code.claude.com/docs/en/setup#uninstall-claude-code) says how to.
-
-### The ay CLI is private
-
-The `ay` repository is private, so its release needs credentials. The installer uses, in this order:
-
-1. `GH_TOKEN` (or `GITHUB_TOKEN`): a token that can read `tanguc/ay`. The download goes through the GitHub API (`/releases/assets/<id>` with `Accept: application/octet-stream`). The token is passed to curl in a config on stdin, never on the command line, and is never logged.
-2. `gh`, when it is installed and `gh auth status` says you're signed in: `gh release download`.
-
-With neither, a default install skips `ay` with a note and installs the rest; `--components ay` stops before changing anything and says what to set. `--src ay=PATH` builds it from a checkout instead.
 
 ## What it installs
 
@@ -178,7 +170,7 @@ install.sh [install|uninstall|status|doctor] [options]
 | `--source release\|build` | `release` (default): components with a release are downloaded, the others built from checkouts. `build`: everything from checkouts |
 | `--src-dir DIR` | parent of the checkouts: `DIR/ay-gateway`, `DIR/ay-bulkhead`, `DIR/ay-logbook`, `DIR/ay`, `DIR/ay-bar` (or `DIR/aybar`) |
 | `--src NAME=PATH` | build one component from this checkout, even when it has a release; repeatable, wins over `--src-dir` |
-| `--release-base-url URL` | a mirror of the releases, laid out as `URL/<repo>/v<version>/<asset>` (for example `URL/ay-gateway/v0.2.1/checksums.txt`); `https://` or `file://`. The private `ay` comes from the mirror too, without a token |
+| `--release-base-url URL` | a mirror of the releases, laid out as `URL/<repo>/v<version>/<asset>` (for example `URL/ay-gateway/v0.2.1/checksums.txt`); `https://` or `file://`. |
 | `--manifest FILE` | a component manifest instead of the one built into the script |
 | `--port N` | gateway port, default 8317, remembered for later runs |
 | `--prefix DIR` | binaries in `DIR/bin`, plugins in `DIR/share/ay-gateway/plugins`, default `~/.local`; remembered, and changing it needs an uninstall first |
@@ -337,7 +329,7 @@ Uninstall stops the agents, removes every file in the state manifest (newest fir
 - **release-on-push**: every push to `main` runs the lint job (`bash -n`, shellcheck, the cascade tests) on Linux. When the commits since the last `v*` tag call for a release (`.github/scripts/next-version.sh`: `fix`/`perf` patch, `feat` minor, breaking minor while below 1.0; `docs`, `test`, `chore`, `ci` and the like cut nothing), the full installer suite runs on macOS, the annotated tag is pushed and the `release` workflow publishes `install.sh` (with the tag stamped into `SHIPYARD_VERSION`), `manifest.txt` and `checksums.txt`.
 - **manifest-cascade**: daily and on demand. `bun .github/scripts/manifest.ts cascade --write` reads each component's latest release and its `checksums.txt` (and `compat.txt` for plugins), rewrites `manifest.txt` and the copy embedded in `install.sh`, the tests run on the result, and the job commits `fix(manifest): ...` to `main` and releases in the same run. The gateway only moves once every plugin with a release is built for the new gateway; until then the manifest keeps the current gateway and takes only plugin releases built for it. The private `ay` needs the repository secret `AYSTACK_READ_TOKEN` (a token that can read `tanguc/ay` releases); without it `ay` is skipped with a warning and keeps its current entry.
 
-The repository is private, where macOS runner minutes count ten times. The macOS suite (about 3 minutes plus setup) therefore runs only for pushes that cut a release and for cascade runs that changed the manifest; everything else runs on `ubuntu-latest`. The suite can't move to Linux: it runs `/bin/bash` 3.2 and needs `plutil`, `ditto`, `xattr`, `zipinfo`, `script` and Mach-O fixtures.
+The macOS suite (about 3 minutes plus setup) therefore runs only for pushes that cut a release and for cascade runs that changed the manifest; everything else runs on `ubuntu-latest`. The suite can't move to Linux: it runs `/bin/bash` 3.2 and needs `plutil`, `ditto`, `xattr`, `zipinfo`, `script` and Mach-O fixtures.
 
 `bun .github/scripts/manifest.ts sync` copies `manifest.txt` into `install.sh` after a hand edit.
 
@@ -370,4 +362,3 @@ Environment variables used by the tests, also usable by hand:
 | `AY_SHIPYARD_APPLICATIONS_DIR` | `/Applications` | where AyBar goes when writable |
 | `AY_SHIPYARD_LABEL_PREFIX` | `com.tanguc.` | LaunchAgent label prefix of a fresh install, for a throwaway label in a real launchd check |
 | `AY_SHIPYARD_HEALTH_TIMEOUT` | `20` | seconds to wait for `/v1/models` |
-| `GH_TOKEN`, `GITHUB_TOKEN` | unset | token for the private `ay` release |

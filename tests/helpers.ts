@@ -440,7 +440,7 @@ export function writeStackManifest(path: string, spec: StackSpec, extra = ""): s
     for (const arch of comp === "aybar" ? ["universal"] : ["aarch64", "amd64"]) text = setKey(text, `${comp}.sha256.${arch}`, c.shas[arch] ?? "");
     if (c.gateway !== undefined) text = setKey(text, `${comp}.gateway`, c.gateway);
     if (c.base) text = setKey(text, `${comp}.release_base`, c.base);
-    if (c.api) text = setKey(text, `${comp}.api`, c.api);
+    if (c.api) text = `${setKey(text, `${comp}.api`, c.api)}${comp}.private=1\n`;
   }
   writeFileSync(path, text + extra);
   return path;

@@ -22,7 +22,8 @@ function tmp(): string {
 
 // a manifest with every component at release=none except the gateway at version gw
 function base(gw = "0.2.0"): string {
-  let t = readFileSync(join(ROOT, "manifest.txt"), "utf8");
+  // ay stands in for a private component; the shipped manifest has none
+  let t = `${readFileSync(join(ROOT, "manifest.txt"), "utf8")}ay.private=1\n`;
   t = set(t, "gateway.version", gw);
   t = set(t, "gateway.sha256.aarch64", "a".repeat(64));
   t = set(t, "gateway.sha256.amd64", "b".repeat(64));
