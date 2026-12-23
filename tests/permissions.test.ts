@@ -170,10 +170,9 @@ describe("an ay config that exists", () => {
 });
 
 describe("PATH at the end", () => {
-  test("Enter on the PATH question adds the line, and the end says to open a new terminal", () => {
+  test("the line goes in without a question, and the end says to open a new terminal", () => {
     const sb = box();
-    const q = `Add ${sb.h(".local/bin")} to PATH in ${sb.h(".zshrc")}? [Y/n]`;
-    const r = onTty(sb, args(sb, "--no-login"), [q], [""]);
+    const r = onTty(sb, args(sb, "--no-login"), [], []);
     expect(r.code).toBe(0);
     expect(sb.read(".zshrc")).toContain('export PATH="$HOME/.local/bin:$PATH"');
     expect(r.out).toContain("open a new terminal and run `ay login`");
@@ -181,21 +180,13 @@ describe("PATH at the end", () => {
     expect(sb.run(args(sb, "--yes")).out).toContain("open a new terminal and run `ay login`");
   });
 
-  test("--yes changes no rc file, so nothing promises that a new terminal helps", () => {
+  test("--no-modify-rc changes no rc file, so nothing promises that a new terminal helps", () => {
     const sb = box();
-    const r = sb.run(args(sb, "--yes"));
+    const r = sb.run(args(sb, "--yes", "--no-modify-rc"));
     expect(r.code).toBe(0);
     expect(sb.exists(".zshrc")).toBe(false);
     expect(r.out).not.toContain("new terminal");
     expect(r.out).toContain("full path until you add the line above");
     expect(r.out).toContain(`${sb.h(".local/bin/ay")} login`);
-  });
-
-  test("no to the PATH question says the same", () => {
-    const sb = box();
-    const r = onTty(sb, args(sb, "--no-login"), ["[Y/n]"], ["n"]);
-    expect(r.code).toBe(0);
-    expect(sb.exists(".zshrc")).toBe(false);
-    expect(r.out).toContain("full path until you add the line above");
   });
 });

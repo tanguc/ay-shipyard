@@ -20,12 +20,14 @@ install.sh [install|uninstall|status|doctor] [options]
 | `--ask-permissions` | write `skip_permissions: false` into a new ay config, so Claude Code asks before it runs commands or edits files; without this flag it doesn't ask (see [Permissions](components.md#permissions)) |
 | `--new-management-key` | make a new management key when its file is gone (see [keys.md](keys.md)) |
 | `--dry-run` | print every action and change nothing: no download, no build, no file, no log, no launchctl call that changes state |
-| `--yes` | never prompt (no sign-in question either); installs or updates Claude Code when needed; confirms `--purge`; does not edit your shell rc file, leaves permission prompts on and never agrees to sudo |
-| `--modify-rc` | add the PATH block to your shell rc file without asking |
+| `--yes` | never prompt (no sign-in question either); installs or updates Claude Code when needed; confirms `--purge`; adds the PATH block like any install, leaves permission prompts on and never agrees to sudo |
+| `--no-modify-rc` | don't add `~/.local/bin` to your shell's startup files; print the line instead (see [PATH](behavior.md#path-and-shell-functions)) |
+| `--modify-rc` | what an install does anyway; accepted for older scripts |
 | `--shell-functions` | also put the `ay shell-init` line, which defines the ay shell functions, in that block; `ay` and the `ay-*` commands don't need them |
 | `--no-claude-code` | don't offer to install or update Claude Code |
 | `--no-login` | don't ask to sign in to an account at the end |
 | `--login PROVIDER` | at the end run `ay login --provider PROVIDER --yes` without asking; `claude`, `codex` or `copilot`. `gemini` works only with a Google OAuth client of your own in `AY_ANTIGRAVITY_CLIENT_ID` and `AY_ANTIGRAVITY_CLIENT_SECRET` |
+| `--host HOST` | with `--login copilot`: the GitHub the account is on, `github.com` (default) or your company's such as `acme.ghe.com`. A copied page address is cut to its host and never logged. Needs ay 0.11.0 or later |
 | `--no-service` | write no LaunchAgents; the gateway is started by you |
 | `--adopt` | take over files of an install ay-shipyard didn't make, after backing them up |
 | `--force` | replace or remove files ay-shipyard wrote that were changed since |

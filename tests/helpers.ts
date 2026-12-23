@@ -62,6 +62,30 @@ export function fakeGateway(version = "0.2.0", mode = "ok", goarch = "arm64"): s
   return out;
 }
 
+// the real ay from a checkout next to this repo, null without one
+export function realAy(version: string, goarch = "arm64"): string | null {
+  const src = resolve(process.env.AY_SHIPYARD_SRC_DIR ?? join(ROOT, ".."), "ay");
+  if (!existsSync(join(src, "go.mod"))) return null;
+  return goBuild(src, `ay-${version}-${goarch}`, `-X main.version=${version}`, "./cmd/ay", goarch);
+}
+
+// a fake gateway that ay login can sign in to
+export function loginGateway(version: string, goarch = "arm64"): string {
+  return goBuild(join(ROOT, "tests/login-gateway"), `login-gateway-${version}-${goarch}`, `-X main.Version=${version}`, ".", goarch);
+}
+
+function goBuild(cwd: string, name: string, ldflags: string, pkg: string, goarch: string): string {
+  const out = join(CACHE, name);
+  if (built.has(name)) return out;
+  mkdirSync(CACHE, { recursive: true });
+  sh([goBin(), "build", "-trimpath", "-ldflags", ldflags, "-o", out, pkg], {
+    cwd,
+    env: { ...process.env, GOARCH: goarch, GOOS: "darwin", CGO_ENABLED: "0" } as Record<string, string>,
+  });
+  built.set(name, out);
+  return out;
+}
+
 export function freePort(): number {
   for (let i = 0; i < 20; i++) {
     const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -278,6 +302,7 @@ export type ComponentOpts = {
   badChecksum?: boolean;
   bundleId?: string;
   quarantine?: boolean;
+  binary?: (version: string, goarch: string) => string; // instead of the fake tool
 };
 
 function writeChecksums(vdir: string, names: string[], bad: string[] = []) {
@@ -348,7 +373,7 @@ export class Releases {
         for (const m of MEMBERS[comp]) {
           if (m === "LICENSE" || m === "README.md") writeFileSync(join(stage, m), "fake\n");
           else {
-            copyFileSync(fakeGateway(version, "tool", goarch), join(stage, m));
+            copyFileSync((opts.binary ?? ((v, a) => fakeGateway(v, "tool", a)))(version, goarch), join(stage, m));
             chmodSync(join(stage, m), 0o755);
             if (opts.quarantine) sh(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;00000000;Safari;", join(stage, m)]);
           }
@@ -372,7 +397,10 @@ export class Releases {
   }
 
   // one gateway release with both macOS archives and a checksums.txt
-  make(version: string, opts: { mode?: string; badChecksum?: boolean; quarantine?: boolean } = {}): Record<string, string> {
+  make(
+    version: string,
+    opts: { mode?: string; badChecksum?: boolean; quarantine?: boolean; binary?: (version: string, goarch: string) => string } = {},
+  ): Record<string, string> {
     const vdir = this.vdir("gateway", version);
     mkdirSync(vdir, { recursive: true });
     const shas: Record<string, string> = {};
@@ -381,7 +409,7 @@ export class Releases {
       ["amd64", "amd64"],
     ]) {
       const stage = mkdtempSync(join(this.dir, "stage-"));
-      copyFileSync(fakeGateway(version, opts.mode ?? "ok", goarch), join(stage, "ay-gateway"));
+      copyFileSync(opts.binary ? opts.binary(version, goarch) : fakeGateway(version, opts.mode ?? "ok", goarch), join(stage, "ay-gateway"));
       chmodSync(join(stage, "ay-gateway"), 0o755);
       writeFileSync(join(stage, "LICENSE"), "MIT\n");
       writeFileSync(join(stage, "README.md"), "fake\n");

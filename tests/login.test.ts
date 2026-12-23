@@ -112,10 +112,10 @@ describe("sign in at the end of the install", () => {
     expect(r.out).toContain(THEN);
   });
 
-  test("the rc file question comes first, the sign-in question last", () => {
+  test("the shell functions go in without a question, the sign-in question comes last", () => {
     const sb = box();
     fakeAy(sb);
-    const r = onTty(sb, args(sb, "--shell-functions"), ["Add the ay shell functions (ay shell-init) to", ASK], ["y", "n"]);
+    const r = onTty(sb, args(sb, "--shell-functions"), [ASK], ["n"]);
     expect(r.code).toBe(0);
     expect(sb.read(".zshrc")).toContain('eval "$(ay shell-init zsh)"');
     expect(sb.callsOf("ay")).toEqual([]);
@@ -273,11 +273,12 @@ describe("shell-init line in the rc file, only with --shell-functions", () => {
     expect(r.out).not.toContain("shell-init");
   });
 
-  test("on a terminal the only question is the PATH one", () => {
+  test("with --no-modify-rc the PATH line is printed and nothing is asked", () => {
     const sb = box();
     fakeAy(sb);
-    const r = onTty(sb, args(sb, "--no-login"), ["to PATH in"], ["n"], { PATH: sb.env.PATH });
+    const r = onTty(sb, args(sb, "--no-login", "--no-modify-rc"), [], [], { PATH: sb.env.PATH });
     expect(r.code).toBe(0);
+    expect(r.out).toContain('export PATH="$HOME/.local/bin:$PATH"');
     expect(r.out).not.toContain("shell functions");
     expect(sb.exists(".zshrc")).toBe(false);
   });
@@ -314,10 +315,10 @@ describe("shell-init line in the rc file, only with --shell-functions", () => {
     expect(sb.read(".bash_profile")).toContain('eval "$(ay shell-init bash)"');
   });
 
-  test("--yes alone prints both lines and writes nothing", () => {
+  test("--no-modify-rc prints both lines and writes nothing", () => {
     const sb = box();
     fakeAy(sb);
-    const r = sb.run(args(sb, "--yes", "--shell-functions", "--no-login"));
+    const r = sb.run(args(sb, "--yes", "--no-modify-rc", "--shell-functions", "--no-login"));
     expect(r.out).toContain('export PATH="$HOME/.local/bin:$PATH"');
     expect(r.out).toContain(LINE);
     expect(sb.exists(".zshrc")).toBe(false);
@@ -410,12 +411,11 @@ describe("shell-init line in the rc file, only with --shell-functions", () => {
     expect(sb.exists(".zshrc")).toBe(false);
   });
 
-  test("on a terminal the question is asked and a no prints the line", () => {
+  test("--no-modify-rc on a terminal prints the shell functions line", () => {
     const sb = box();
     fakeAy(sb);
-    const r = onTty(sb, args(sb, "--shell-functions", "--no-login"), ["Add the ay shell functions (ay shell-init) to"], ["n"]);
+    const r = onTty(sb, args(sb, "--shell-functions", "--no-login", "--no-modify-rc"), [], []);
     expect(r.code).toBe(0);
-    expect(r.out).toContain("or rerun with --modify-rc");
     expect(r.out).toContain(LINE);
     expect(sb.exists(".zshrc")).toBe(false);
   });
@@ -443,7 +443,7 @@ describe("README", () => {
       expect(`${needle}: ${i >= 0}`).toBe(`${needle}: true`);
       return i;
     };
-    expect(at("Sign in to an account now? [Y/n]")).toBeLessThan(at("Run `ay`"));
+    expect(at("which account to sign in to")).toBeLessThan(at("or `ay`. It starts Claude Code"));
     expect(quick).toContain("`ay login`");
     expect(quick).not.toContain("cc-claude");
     expect(quick).not.toContain("shell-init");
@@ -467,7 +467,6 @@ describe("README", () => {
     expect(doc("behavior.md")).toContain('command -v ay >/dev/null && eval "$(ay shell-init zsh)"');
     expect(readme).toContain("Next: run `ay login` to sign in");
     expect(readFileSync(INSTALL, "utf8")).toContain("After sign-in, run: ay");
-    expect(readme).toContain("Sign in to an account now? [Y/n]");
     expect(readFileSync(INSTALL, "utf8")).toContain('ask_tty "Sign in to an account now?" y');
   });
 

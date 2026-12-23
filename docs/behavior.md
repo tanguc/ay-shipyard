@@ -4,9 +4,9 @@ What the installer does to your Mac, step by step. Read it before running it on 
 
 ## sudo
 
-A per-user install never calls sudo. The installer refuses to run as root (files in your home would end up owned by root) unless `--allow-root`. When a target outside your home isn't writable, like `/Applications` for a standard user or `--prefix /usr/local`, it asks, falls back or stops:
+A per-user install never calls sudo. The installer refuses to run as root (files in your home would end up owned by root) unless `--allow-root`. When a target outside your home isn't writable, like `/Applications` for a standard user or `--prefix /usr/local`, it falls back or stops, and never asks for your password:
 
-- ay-bar: on a terminal it asks once whether sudo may copy ay-bar into `/Applications`, and says why. Yes runs `sudo -v` (your password, once) and one `sudo` copy; no, or a run without a terminal or with `--yes`, puts ay-bar in `~/Applications` instead. `--use-sudo` says yes up front.
+- ay-bar goes to `~/Applications` when `/Applications` isn't writable, and the run says so. With `--use-sudo` it goes to `/Applications` with one `sudo` copy.
 - A `--prefix` outside your home stops with an explanation before anything changes, unless `--use-sudo`.
 
 With sudo allowed it runs `sudo -v` once and then one `sudo` command per step, printing why. Nothing under HOME is ever done with sudo; a directory in your home you can't write is reported as a permission problem. Files installed with sudo are marked in the state manifest; uninstall asks on a terminal before removing them with sudo, and otherwise needs `--use-sudo`.
@@ -33,7 +33,16 @@ Every archive's SHA-256 must match both the release's `checksums.txt` and the pi
 
 ## PATH and shell functions
 
-One marked block in your rc file (`~/.zshrc` for zsh, the default, or `~/.bash_profile` for bash) holds the PATH line, which is there when `~/.local/bin` isn't on PATH:
+When `~/.local/bin` isn't on your `PATH`, one marked block adds it, in the startup files of the shell you use (`$SHELL`):
+
+| Shell | File |
+| --- | --- |
+| zsh | `~/.zshrc`, or the one in `$ZDOTDIR` |
+| bash | the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists, else a new `~/.bash_profile`; and `~/.bashrc`, for terminals that don't start a login shell |
+| fish | `conf.d/ay-shipyard.fish` in `~/.config/fish`, or in `$XDG_CONFIG_HOME/fish` |
+| any other | nothing is written; the run ends with the line to add and the full path of the command |
+
+A startup file that is a symlink is left alone too. In zsh and bash the block is:
 
 ```sh
 # >>> ay-shipyard >>>
@@ -50,11 +59,13 @@ command -v ay >/dev/null && eval "$(ay shell-init zsh)"
 # <<< ay-shipyard <<<
 ```
 
-(`bash` instead of `zsh` in a bash rc file.) The installer asks on a terminal, adds the lines with `--modify-rc`, and with `--yes` alone only prints them. The block is added once, and a later `--shell-functions` run that finds it without the `ay shell-init` line adds only that line inside it; a rc file that already has an `ay shell-init` line of yours gets none. A block from an earlier release that already has the line keeps it. Uninstall removes the whole block and nothing else, restoring the file byte for byte (including a missing final newline, and deleting the file if the installer created it). An rc file that is a symlink, for example one managed by a dotfiles tool, is never written through.
+(`bash` instead of `zsh` in a bash rc file.) `--no-modify-rc` prints the lines and writes nothing. fish has no `ay shell-init`; its commands work without it. The block is added once, and a later `--shell-functions` run that finds it without the `ay shell-init` line adds only that line inside it; a rc file that already has an `ay shell-init` line of yours gets none. A block from an earlier release that already has the line keeps it. Uninstall removes the whole block and nothing else, restoring the file byte for byte (including a missing final newline, and deleting the file if the installer created it). An rc file that is a symlink, for example one managed by a dotfiles tool, is never written through.
 
 ## Sign-in
 
-The question at the end of an install, or `--login`, runs the installed `~/.local/bin/ay login` with `AY_CONFIG` set to the config it wrote and its output shown as it comes. It runs only when `ay` is installed and the gateway answers `/v1/models`; otherwise, and with `--yes`, `--no-login` or no terminal, the installer prints ``Next: run `ay login` to sign in`` and `After sign-in, run: ay, or the account's own command, such as ay-claude-work or ay-codex-work`. Ctrl-C ends `ay login`, not the installer, and whatever `ay login` exits with, the install keeps its own exit code. The sign-in itself (provider, browser, account name, pin, models) is `ay`'s, see its README. `--login gemini` stops the run before it changes anything unless `AY_ANTIGRAVITY_CLIENT_ID` and `AY_ANTIGRAVITY_CLIENT_SECRET` are set or the ay config already has a Gemini account.
+On a terminal the installer downloads `ay` first and lets it ask its questions (`ay setup ask`), before anything in your home changes. After the install it runs the sign-in (`ay setup login`) with `AY_CONFIG` set to the config it wrote. An `ay` older than 0.11.0, or a terminal that can't show the questions (`TERM=dumb`), gets plain questions instead: `Sign in to an account now?` at the end runs `ay login`.
+
+An upgrade with accounts already signed in asks nothing. `--login PROVIDER` signs in without the question; signing in again to an account you have renews it and changes nothing else. The sign-in runs only when `ay` is installed and the gateway answers `/v1/models`; otherwise, and with `--yes`, `--no-login` or no terminal, the installer prints ``Next: run `ay login` to sign in`` and `After sign-in, run: ay, or the account's own command, such as ay-claude-work or ay-codex-work`. Ctrl-C there ends the sign-in, not the installer, and the install keeps its own exit code whatever the sign-in does. `--login gemini` stops the run before it changes anything unless `AY_ANTIGRAVITY_CLIENT_ID` and `AY_ANTIGRAVITY_CLIENT_SECRET` are set or the ay config already has a Gemini account.
 
 ## LaunchAgents
 

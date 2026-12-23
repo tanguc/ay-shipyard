@@ -32,13 +32,21 @@ function args(sb: Sandbox, ...more: string[]): string[] {
 
 const BLOCK = /# >>> ay-shipyard >>>\nexport PATH="\$HOME\/\.local\/bin:\$PATH"\n# <<< ay-shipyard <<<\n/;
 
+const FILES = [".bash_profile", ".bash_login", ".profile", ".bashrc"];
+
 describe("PATH block", () => {
-  test("--yes without --modify-rc only prints the line", () => {
+  test("--no-modify-rc only prints the line", () => {
     const sb = box();
-    const r = sb.run(args(sb));
+    const r = sb.run(args(sb, "--no-modify-rc"));
     expect(r.code).toBe(0);
     expect(r.out).toContain('export PATH="$HOME/.local/bin:$PATH"');
     expect(sb.exists(".zshrc")).toBe(false);
+  });
+
+  test("the block is added by default", () => {
+    const sb = box();
+    expect(sb.run(args(sb)).code).toBe(0);
+    expect(sb.read(".zshrc")).toMatch(BLOCK);
   });
 
   test("--modify-rc adds one marked block to ~/.zshrc and a rerun does not add another", () => {
@@ -88,20 +96,73 @@ describe("PATH block", () => {
     expect(sb.exists(".zshrc")).toBe(false);
   });
 
-  test("bash users get ~/.bash_profile", () => {
-    const sb = box();
-    expect(sb.run(args(sb, "--modify-rc"), { SHELL: "/bin/bash" }).code).toBe(0);
-    expect(sb.read(".bash_profile")).toMatch(BLOCK);
-    expect(sb.exists(".zshrc")).toBe(false);
-  });
+  // what a shell started that way finds, with a PATH that lacks the bin dir
+  const pathIn = (sb: Sandbox, cmd: string[]) =>
+    Bun.spawnSync([...cmd, "echo $PATH"], { env: { HOME: sb.home, PATH: "/usr/bin:/bin", TERM: "dumb" }, stdin: "ignore", stdout: "pipe", stderr: "pipe" }).stdout.toString();
 
-  test("other shells only get the line printed", () => {
-    const sb = box();
-    const r = sb.run(args(sb, "--modify-rc"), { SHELL: "/usr/local/bin/fish" });
-    expect(r.code).toBe(0);
-    expect(r.out).toContain("Add this line");
-    expect(sb.exists(".zshrc")).toBe(false);
-  });
+  // [files before, file of the login shell after]
+  const BASHES: [string, Record<string, string>, string][] = [
+    ["nothing", {}, ".bash_profile"],
+    ["a .bash_profile", { ".bash_profile": "export MINE=1\n" }, ".bash_profile"],
+    ["a .bash_login", { ".bash_login": "export MINE=1\n", ".profile": "export NOT=1\n" }, ".bash_login"],
+    ["a .profile only", { ".profile": "export MINE=1" }, ".profile"],
+    ["a .bashrc only", { ".bashrc": "export MINE=1\n" }, ".bash_profile"],
+  ];
+  for (const [what, files, login] of BASHES) {
+    test(`bash with ${what}: login and other shells find ay, uninstall restores`, () => {
+      const sb = box();
+      for (const [f, body] of Object.entries(files)) writeFileSync(sb.h(f), body);
+      const before = Object.fromEntries(FILES.map((f) => [f, sb.exists(f) ? sb.read(f) : null]));
+      expect(sb.run(args(sb), { SHELL: "/bin/bash" }).code).toBe(0);
+      expect(sb.read(login)).toContain("# >>> ay-shipyard >>>");
+      expect(sb.read(".bashrc")).toContain("# >>> ay-shipyard >>>");
+      expect(FILES.filter((f) => f !== login && f !== ".bashrc" && sb.exists(f) !== (f in files))).toEqual([]);
+      expect(pathIn(sb, ["/bin/bash", "-lc"])).toContain(sb.h(".local/bin"));
+      expect(pathIn(sb, ["/bin/bash", "-ic"])).toContain(sb.h(".local/bin"));
+      if (login in files) {
+        const mine = Bun.spawnSync(["/bin/bash", "-lc", "echo $MINE$NOT"], { env: { HOME: sb.home, PATH: "/usr/bin:/bin" }, stdout: "pipe" });
+        expect(mine.stdout.toString().trim()).toBe("1");
+      }
+      expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
+      expect(Object.fromEntries(FILES.map((f) => [f, sb.exists(f) ? sb.read(f) : null]))).toEqual(before);
+    });
+  }
+
+  for (const xdg of [false, true]) {
+    test(`fish gets a conf.d file of its own${xdg ? " under XDG_CONFIG_HOME" : ""}`, () => {
+      const sb = box();
+      const env: Record<string, string> = { SHELL: "/opt/homebrew/bin/fish", ...(xdg ? { XDG_CONFIG_HOME: sb.h("xdg") } : {}) };
+      const file = `${xdg ? "xdg" : ".config"}/fish/conf.d/ay-shipyard.fish`;
+      expect(sb.run(args(sb), env).code).toBe(0);
+      expect(sb.run(args(sb), env).code).toBe(0);
+      expect(sb.read(file)).toBe('# >>> ay-shipyard >>>\ncontains -- "$HOME/.local/bin" $PATH; or set -gx PATH "$HOME/.local/bin" $PATH\n# <<< ay-shipyard <<<\n');
+      for (const f of [".zshrc", ...FILES]) expect(sb.exists(f)).toBe(false);
+      const fish = Bun.which("fish");
+      if (fish) {
+        const r = Bun.spawnSync([fish, "-c", "echo $PATH"], { env: { HOME: sb.home, PATH: "/usr/bin:/bin", ...(xdg ? { XDG_CONFIG_HOME: sb.h("xdg") } : {}) }, stdout: "pipe" });
+        expect(r.stdout.toString()).toContain(sb.h(".local/bin"));
+      }
+      expect(sb.run(["uninstall", "--yes"], env).code).toBe(0);
+      expect(sb.exists(file)).toBe(false);
+    });
+  }
+
+  for (const [name, line] of [
+    ["nu", "$env.PATH = ("],
+    ["elvish", "set paths = ["],
+    ["xonsh", "$PATH.insert(0, "],
+    ["tcsh", "set path = ("],
+    ["unheard-of", "export PATH="],
+  ]) {
+    test(`${name}: nothing is written, the line is printed`, () => {
+      const sb = box();
+      const r = sb.run(args(sb), { SHELL: `/opt/homebrew/bin/${name}` });
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("Add this line");
+      expect(r.out).toContain(line);
+      for (const f of [".zshrc", ...FILES, ".config/fish"]) expect(sb.exists(f)).toBe(false);
+    });
+  }
 
   test("a symlinked rc file is never written through", () => {
     const sb = box();

@@ -22,18 +22,19 @@ The installer itself sends install statistics, which are stored with your IP add
 
 **`ay` starts Claude Code with its permission prompts off: it runs commands and edits files without asking you.** Add `-s -- --ask-permissions` after `bash` to keep the prompts, or change it later, see [Permissions](#permissions).
 
-On the way it asks up to four questions:
+It asks first and then runs without stopping until the sign-in:
 
 | Question | Enter means |
 | --- | --- |
-| whether `sudo` may copy ay-bar into `/Applications`, only when you can't write there | no, it goes to `~/Applications` |
-| whether to add `~/.local/bin` to your `PATH`, which `ay` needs to work by name | no, it prints the line to add |
-| `Install Claude Code now?`, or `Update` when yours is older than 2.1.354 | yes, with Anthropic's own installer |
-| `Sign in to an account now? [Y/n]` | yes, `ay login` asks for Claude, ChatGPT / Codex or GitHub Copilot, opens your browser and names the account from its email |
+| which account to sign in to: Claude, ChatGPT / Codex or GitHub Copilot. For Copilot also where it is, github.com or your company's address such as `acme.ghe.com` | Claude |
+| whether to install Claude Code, or update one older than 2.1.354. Not asked when yours is recent | yes, with Anthropic's own installer |
+| after the install, what to call the account you signed in to in the browser | the name it proposes, from your email or company |
 
-Then open a new terminal, so the `PATH` change counts, and:
+Ctrl-C at the first question installs nothing. `~/.local/bin` is added to your `PATH` for zsh, bash or fish, in a marked block that `uninstall` takes out; `--no-modify-rc` leaves your files alone. In a script or a pipe without a terminal nothing is asked and nobody is signed in: run `ay login` later.
 
-1. Run `ay`. It starts Claude Code on the first account you signed in.
+It ends with the command to type. Open a new terminal first if it says so, then:
+
+1. Run that command, or `ay`. It starts Claude Code on the first account you signed in.
 2. Run `ay login` to add another one. A Claude account you call work then has the command `ay-claude-work`, a ChatGPT account `ay-codex-work`, a Copilot account `ay-copilot-work`.
 3. Run `open -a ay-bar` for the menu bar app.
 
@@ -65,7 +66,7 @@ curl -fsSL https://ay.sergentanguc.com/download | bash -s -- --components gatewa
 
 The names are `gateway`, `bulkhead`, `logbook`, `ay-bar` and `ay`. Your settings end up in `~/.config/ay/config.yaml` and `~/.config/ay-gateway/config.yaml`, your sign-ins in `~/.ay-gateway`. [docs/components.md](docs/components.md) lists every file.
 
-The installer never calls `sudo` unless you agree to it. It needs no Homebrew, no password manager and no developer tools.
+The installer never uses `sudo` unless you pass `--use-sudo`. If you can't write to `/Applications`, ay-bar goes to `~/Applications`. It needs no Homebrew, no password manager and no developer tools.
 
 ## Permissions
 
@@ -107,7 +108,7 @@ curl -fsSL https://ay.sergentanguc.com/download | bash -s -- doctor
 
 | You see | Fix |
 | --- | --- |
-| `ay: command not found` | open a new terminal. If it stays, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` |
+| `ay: command not found` | open a new terminal. If it stays, add the line the installer printed, or `export PATH="$HOME/.local/bin:$PATH"` for zsh and bash, to your shell's startup file |
 | ``Next: run `ay login` to sign in`` | no account was added yet. Do that, then run `ay` |
 | `... exists and was not installed by ay-shipyard` | something of yours is at that path. `--adopt` backs it up and takes over, `uninstall` puts it back |
 | `port 8317 is already in use` | another program has the port. Stop it, or pass `--port 8417` |
@@ -119,13 +120,13 @@ Every run is logged in `~/Library/Logs/ay-shipyard/install.log`. Keys are never 
 
 ## Telemetry
 
-ay-shipyard sends one event at the end of each `install`, `uninstall` and `doctor` run, so we can see which versions get installed, on what kind of Mac, and which steps fail. It says so on its first lines, before it does anything:
+ay-shipyard sends one event at the end of each `install`, `uninstall` and `doctor` run, so we can see which versions get installed, on what kind of Mac, and which steps fail. It says so on its first line, before it does anything:
 
 ```
-ay-shipyard sends install statistics: versions, Mac model, CPU, RAM, free disk, locale, time zone, an install ID, your setup choices and, on upgrade and doctor, login and plugin counts.
-The receiver stores your IP address and the location derived from it (country, region, city, network) to count usage by country, and keeps it indefinitely.
-Turn it off with --no-telemetry or AY_TELEMETRY=0 (DO_NOT_TRACK=1 works too).
+Install statistics are sent and stored with your IP address (--no-telemetry: off). Details: https://github.com/tanguc/ay-shipyard#telemetry
 ```
+
+The event holds versions, Mac model, CPU, RAM, free disk, locale, time zone, an install ID, your setup choices and, on upgrade and doctor, login and plugin counts. The receiver stores your IP address and the location derived from it (country, region, city, network) to count usage by country, and keeps it indefinitely.
 
 `status`, `--dry-run`, a usage error (exit 2) and a run you interrupt send nothing.
 

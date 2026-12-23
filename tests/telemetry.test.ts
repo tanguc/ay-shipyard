@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeo
 import { chmodSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ALL_KEYS, DURATIONS, KEYS, STEPS, validate, validateBody } from "../telemetry/src/schema";
-import { INSTALL, makeSources, Releases, Sandbox, type Shas, writeStackManifest } from "./helpers";
+import { INSTALL, makeSources, Releases, Sandbox, type Shas, writeStackManifest, ROOT } from "./helpers";
 
 setDefaultTimeout(120_000);
 
@@ -236,14 +236,12 @@ describe("telemetry notice and send", () => {
     const r = sb.run(install(sb, manifest(sb)));
     expect(r.code).toBe(0);
     const lines = r.err.split("\n");
-    expect(lines[0]).toContain("install statistics");
-    expect(lines[1]).toContain("stores your IP address");
-    expect(lines[1]).toContain("country, region, city, network");
-    expect(lines[1]).toContain("keeps it indefinitely");
-    expect(lines[2]).toContain("--no-telemetry");
-    expect(lines[2]).toContain("AY_TELEMETRY=0");
-    // short: three lines, then whatever else the run says
-    expect(lines.slice(0, 3).join("\n").length).toBeLessThan(500);
+    expect(lines[0]).toContain("Install statistics are sent and stored with your IP address");
+    expect(lines[0]).toContain("--no-telemetry");
+    expect(lines[0]).toContain("ay-shipyard#telemetry");
+    // one line, then whatever else the run says
+    expect(lines[0].length).toBeLessThan(160);
+    expect(readFileSync(join(ROOT, "README.md"), "utf8")).toContain(lines[0]);
   });
 
   test("a request that hangs neither delays the run nor changes its exit code", async () => {

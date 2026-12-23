@@ -103,7 +103,7 @@ describe("release mode, whole stack", () => {
     expect(r.out).toContain('"Open Anyway"');
     // short: the sign-in command is the last thing it says
     expect(r.out.split("\n").length).toBeLessThan(35);
-    expect(r.out.trimEnd().split("\n").pop()).toBe(`After sign-in, run: ${sb.h(".local/bin/ay")}`);
+    expect(r.out.trimEnd().split("\n").pop()).toStartWith("After sign-in, run: ay,");
     expect(sb.callsOf("xattr").some((l) => /[\t ]-\w*d/.test(l))).toBe(false);
     expect(sb.callsOf("sudo")).toEqual([]);
     const curl = sb.callsOf("curl").join("\n");
@@ -388,27 +388,11 @@ describe("ay-bar from a release", () => {
     expect(existsSync(join(sb.apps, "ay-bar.app/Contents/Info.plist"))).toBe(true);
   });
 
-  test("on a terminal, answering y lets sudo copy it into /Applications", async () => {
+  test("on a terminal it goes to ~/Applications too, and sudo is never offered", () => {
     const sb = box();
     chmodSync(sb.apps, 0o555);
-    const mf = manifest(sb);
-    const args = ["install", "--components", "aybar", "--manifest", mf, "--release-base-url", rel.url()];
-    const r = onTty(sb, args, "with sudo?", "y", { STUB_SUDO_RUN: "1", STUB_SUDO_WRITABLE: sb.apps });
-    expect(r.answered).toBe(true);
-    expect(r.code).toBe(0);
-    expect(sb.callsOf("sudo").filter((c) => c === "sudo\t-v").length).toBe(1);
-    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/Info.plist"))).toBe(true);
-    expect(sb.exists("Applications/ay-bar.app")).toBe(false);
-  });
-
-  test("on a terminal, answering n puts it in ~/Applications and never runs sudo", async () => {
-    const sb = box();
-    chmodSync(sb.apps, 0o555);
-    const mf = manifest(sb);
-    const args = ["install", "--components", "aybar", "--manifest", mf, "--release-base-url", rel.url()];
-    const r = onTty(sb, args, "with sudo?", "n");
-    expect(r.answered).toBe(true);
-    expect(r.code).toBe(0);
+    const r = onTty(sb, ["install", "--components", "aybar", "--manifest", manifest(sb), "--release-base-url", rel.url()], "sudo?", "n");
+    expect(r.answered).toBe(false);
     expect(sb.callsOf("sudo")).toEqual([]);
     expect(sb.exists("Applications/ay-bar.app/Contents/Info.plist")).toBe(true);
   });

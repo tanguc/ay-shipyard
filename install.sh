@@ -111,16 +111,21 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --logbook-receiver H   user@IP of the ay-logbook receiver; adds logbook to the
                          default components and configures it
   --dry-run              print every action, change nothing
-  --yes                  non-interactive; answers yes to confirmations, never to sudo
-  --modify-rc            add the PATH block to the shell rc file without asking
+  --yes                  non-interactive; asks nothing, answers yes to confirmations, never to
+                         sudo
+  --no-modify-rc         do not put ~/.local/bin on PATH in the startup files of your
+                         shell (zsh, bash or fish); print the line instead
+  --modify-rc            the default now; still accepted
   --shell-functions      also add the ay shell-init line (shell functions) to that
                          block; ay and the ay-* commands need none
-  --no-login             do not offer to sign in to an account at the end
+  --no-login             do not ask for an account to sign in to
   --login PROVIDER       at the end run ay login --provider PROVIDER without asking
                          (claude, codex or copilot; opens the browser). gemini
                          needs your own Google OAuth client, in
                          AY_ANTIGRAVITY_CLIENT_ID and AY_ANTIGRAVITY_CLIENT_SECRET
-  --no-claude-code       do not offer to install or update Claude Code
+  --host HOST            with --login copilot: the GitHub the account is on,
+                         github.com or your company's, such as acme.ghe.com
+  --no-claude-code       do not ask about Claude Code, nor install or update it
   --ask-permissions      make Claude Code ask before it runs commands or edits files;
                          goes into a new ay config only (default: it does not ask)
   --new-management-key   make a new gateway management key when its file is missing
@@ -154,17 +159,80 @@ log_line() {
 	fi
 }
 
+# with the questions of ay on the terminal, say goes to the log only and the
+# run shows one line per component instead (item, pend)
+PRETTY=0
+PENDING=0
+
 say() {
+	[ "$PRETTY" = 1 ] || printf '%s\n' "$*"
+	log_line "$*"
+}
+
+# what the user has to know either way
+tell() {
+	unpend
 	printf '%s\n' "$*"
 	log_line "$*"
 }
 
+# mark done|failed|attention, readable without colour and without UTF-8
+mark() {
+	local c="" sign
+	case "$1" in
+	done) c=32 sign=+; [ "$UTF8" = 1 ] && sign='\0342\0234\0223' ;;
+	failed) c=31 sign=x; [ "$UTF8" = 1 ] && sign='\0342\0234\0227' ;;
+	*) c=33 sign='!' ;;
+	esac
+	if [ "$COLOR" = 1 ]; then printf '\033[%sm%b\033[m ' "$c" "$sign"; else printf '%b ' "$sign"; fi
+}
+
+dim() {
+	if [ "$COLOR" = 1 ]; then printf '\033[2m%s\033[m' "$1"; else printf '%s' "$1"; fi
+}
+
+COLOR=0
+UTF8=0
+detect_terminal() {
+	[ -t 1 ] || return 0
+	case "${TERM:-dumb}" in dumb) ;; *) [ -n "${NO_COLOR:-}" ] || COLOR=1 ;; esac
+	case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]-8* | *[Uu][Tt][Ff]8*) UTF8=1 ;; esac
+}
+
+# pend LABEL DOING: a line for work that is going on, the next line replaces it
+pend() {
+	[ "$PRETTY" = 1 ] || return 0
+	unpend
+	printf '  '
+	dim "$(printf '%-14s' "$1")"
+	printf '%s' "$2"
+	PENDING=1
+}
+
+unpend() {
+	[ "$PENDING" = 1 ] || return 0
+	printf '\r\033[K'
+	PENDING=0
+}
+
+# item MARK LABEL VALUE: a finished line
+item() {
+	[ "$PRETTY" = 1 ] || return 0
+	unpend
+	mark "$1"
+	dim "$(printf '%-14s' "$2")"
+	printf '%s\n' "$3"
+}
+
 warn() {
+	unpend
 	printf 'warning: %s\n' "$*" >&2
 	log_line "warning: $*"
 }
 
 err() {
+	unpend
+	[ "$PRETTY" = 0 ] || mark failed >&2
 	printf 'error: %s\n' "$*" >&2
 	log_line "error: $*"
 }
@@ -380,6 +448,8 @@ inv_put() {
 "
 		return 0
 	fi
+	# an unchanged line keeps its place, so a rerun leaves the file as it is
+	if [ -f "$INVENTORY" ] && grep -qxF -- "$line" "$INVENTORY"; then return 0; fi
 	tmp="$INVENTORY.tmp.$$"
 	{
 		if [ -f "$INVENTORY" ]; then
@@ -472,10 +542,11 @@ OPT_PREFIX=""
 LOGBOOK_RECEIVER=""
 DRY_RUN=0
 YES=0
-MODIFY_RC=0
+MODIFY_RC=1
 SHELL_FUNCTIONS=0
 NO_LOGIN=0
 LOGIN_PROVIDER=""
+LOGIN_HOST=""
 NO_CLAUDE_CODE=0
 ASK_PERMISSIONS=0
 NEW_MGMT_KEY=0
@@ -529,10 +600,13 @@ parse_args() {
 		--dry-run) DRY_RUN=1 ;;
 		--yes | -y) YES=1 ;;
 		--modify-rc) MODIFY_RC=1 ;;
+		--no-modify-rc) MODIFY_RC=0 ;;
 		--shell-functions) SHELL_FUNCTIONS=1 ;;
 		--no-login) NO_LOGIN=1 ;;
 		--login) need_arg "$1" $#; LOGIN_PROVIDER=$2; shift ;;
 		--login=*) LOGIN_PROVIDER=${1#*=} ;;
+		--host) need_arg "$1" $#; LOGIN_HOST=$2; shift ;;
+		--host=*) LOGIN_HOST=${1#*=} ;;
 		--no-claude-code) NO_CLAUDE_CODE=1 ;;
 		--ask-permissions) ASK_PERMISSIONS=1 ;;
 		--new-management-key) NEW_MGMT_KEY=1 ;;
@@ -593,6 +667,10 @@ parse_args() {
 			exit 2
 			;;
 		esac
+	fi
+	if [ -n "$LOGIN_HOST" ] && [ "$LOGIN_PROVIDER" != copilot ]; then
+		printf 'error: --host is only for --login copilot\n' >&2
+		exit 2
 	fi
 	if [ -n "$LOGIN_PROVIDER" ] && [ "$NO_LOGIN" = 1 ]; then
 		printf 'error: --login and --no-login contradict each other\n' >&2
@@ -685,7 +763,13 @@ on_exit() {
 	trap - EXIT
 	telemetry_send "$code" || true
 	case "$code" in
-	0 | 2 | 3 | 130) ;;
+	0 | 2 | 3) ;;
+	130)
+		unpend
+		if [ "$LOG_OPEN" = 1 ] && [ "$CMD" = install ] && [ "$STEP" != "done" ]; then
+			printf 'Stopped. What was installed so far is listed in %s; "install.sh uninstall" removes it, and the install command goes on from there\n' "$INVENTORY" >&2
+		fi
+		;;
 	*)
 		printf 'error: stopped during step: %s\n' "${STEP/ aybar/ ay-bar}" >&2
 		log_line "stopped (exit $code)"
@@ -795,7 +879,7 @@ init_runtime() {
 	UID_NUM=$(id -u)
 	if [ "$UID_NUM" = 0 ] && [ "$ALLOW_ROOT" != 1 ]; then
 		printf 'error: refusing to run as root: the files in your home would become owned by root.\n' >&2
-		printf 'Run it as your own user (no sudo). It asks for --use-sudo itself when a step needs it.\n' >&2
+		printf 'Run it as your own user (no sudo). It never needs sudo unless you pass --use-sudo.\n' >&2
 		printf 'Pass --allow-root only if you really install for the root account.\n' >&2
 		exit 3
 	fi
@@ -886,9 +970,7 @@ telemetry_on() {
 
 telemetry_notice() {
 	telemetry_on || return 0
-	printf 'ay-shipyard sends install statistics: versions, Mac model, CPU, RAM, free disk, locale, time zone, an install ID, your setup choices and, on upgrade and doctor, login and plugin counts.\n' >&2
-	printf 'The receiver stores your IP address and the location derived from it (country, region, city, network) to count usage by country, and keeps it indefinitely.\n' >&2
-	printf 'Turn it off with --no-telemetry or AY_TELEMETRY=0 (DO_NOT_TRACK=1 works too).\n' >&2
+	printf 'Install statistics are sent and stored with your IP address (--no-telemetry: off). Details: https://github.com/tanguc/ay-shipyard#telemetry\n' >&2
 }
 
 # telemetry_flag NAME: remember a flag name when it is on the allowlist
@@ -1822,8 +1904,7 @@ plan_ay() {
 }
 
 # where ay-bar goes: next to where an earlier run put it, else /Applications when it
-# is writable or sudo is allowed, else ~/Applications. On a terminal the user is
-# asked once whether sudo may copy it into /Applications.
+# is writable or --use-sudo was given, else ~/Applications. It never asks for sudo.
 aybar_dest() {
 	local d old dest=""
 	for d in "$APPS_DIR" "$USER_APPS_DIR"; do
@@ -1844,10 +1925,6 @@ aybar_dest() {
 		dest="$APPS_DIR/ay-bar.app"
 	fi
 	if [ -z "$dest" ] || [ "$dest" = "$APPS_DIR/ay-bar.app" ]; then
-		if [ ! -w "$APPS_DIR" ] && [ "$USE_SUDO" != 1 ] && [ "$DRY_RUN" != 1 ] && [ "$YES" != 1 ] &&
-			ask_yes_no "$APPS_DIR is not writable by you. Copy ay-bar there with sudo? sudo asks for your password once, for that one copy. Answer n to put it in $USER_APPS_DIR instead."; then
-			USE_SUDO=1
-		fi
 		if [ -w "$APPS_DIR" ] || [ "$USE_SUDO" = 1 ]; then
 			dest="$APPS_DIR/ay-bar.app"
 		elif [ -z "$dest" ]; then
@@ -3426,21 +3503,52 @@ remove_aybar_key() {
 	fi
 }
 
-rc_file() {
-	case "$(basename "${SHELL:-}")" in
+# the shell new terminals start; SHELL can be missing in a bare environment
+login_shell() {
+	local sh=${SHELL:-}
+	[ -n "$sh" ] || sh=$(id -P 2>/dev/null | awk -F: '{ print $NF }')
+	basename "${sh:-unknown}"
+}
+
+# the startup files that need the PATH line, one per line; fails for a shell we do
+# not know, whose files stay alone
+rc_files() {
+	local f
+	case "$(login_shell)" in
 	zsh) printf '%s\n' "${ZDOTDIR:-$HOME}/.zshrc" ;;
-	bash) printf '%s\n' "$HOME/.bash_profile" ;;
+	bash)
+		# a login shell reads only the first of these three, so a new .bash_profile
+		# would hide a .profile
+		for f in .bash_profile .bash_login .profile; do
+			if [ -e "$HOME/$f" ] || [ -L "$HOME/$f" ]; then break; fi
+			f=.bash_profile
+		done
+		# and a shell that is not a login shell reads only .bashrc
+		printf '%s\n' "$HOME/$f" "$HOME/.bashrc"
+		;;
+	fish) printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/ay-shipyard.fish" ;;
 	*) return 1 ;;
 	esac
 }
 
+# the line for the user's shell. Uninstalling has to undo it, so no
+# fish_add_path, which also changes a universal variable
+# shellcheck disable=SC2016
 rc_line() {
-	if under_home "$BIN_DIR"; then
-		# shellcheck disable=SC2016
-		printf 'export PATH="$HOME/%s:$PATH"\n' "${BIN_DIR#"$HOME"/}"
+	local dir=$BIN_DIR sh
+	sh=$(login_shell)
+	case "$sh" in
+	nu | nushell) printf '$env.PATH = ($env.PATH | prepend "%s")\n' "$dir"; return 0 ;;
+	elvish) printf 'set paths = ["%s" $@paths]\n' "$dir"; return 0 ;;
+	xonsh) printf '$PATH.insert(0, "%s")\n' "$dir"; return 0 ;;
+	csh | tcsh) printf 'set path = ("%s" $path)\n' "$dir"; return 0 ;;
+	esac
+	# shellcheck disable=SC2016
+	if under_home "$BIN_DIR"; then dir="\$HOME/${BIN_DIR#"$HOME"/}"; fi
+	if [ "$sh" = fish ]; then
+		printf 'contains -- "%s" $PATH; or set -gx PATH "%s" $PATH\n' "$dir" "$dir"
 	else
-		# shellcheck disable=SC2016
-		printf 'export PATH="%s:$PATH"\n' "$BIN_DIR"
+		printf 'export PATH="%s:$PATH"\n' "$dir"
 	fi
 }
 
@@ -3448,7 +3556,7 @@ rc_line() {
 # from $SHELL, so zsh is the fallback here too
 shell_init_line() {
 	local name=zsh
-	[ "$(basename "${SHELL:-}")" = bash ] && name=bash
+	[ "$(login_shell)" = bash ] && name=bash
 	# shellcheck disable=SC2016
 	printf 'command -v ay >/dev/null && eval "$(ay shell-init %s)"\n' "$name"
 }
@@ -3459,61 +3567,101 @@ ay_present() {
 	[ "$DRY_RUN" = 1 ] && contains_word "$COMPONENTS" ay && ! contains_word "$SKIP_COMPONENTS" ay
 }
 
-# one marked block in the rc file holds the PATH line and, with --shell-functions,
-# the ay shell-init line; uninstall removes the whole block, so a line added to
-# it later goes with it
+# short_path PATH: with ~, for messages
+short_path() {
+	if under_home "$1"; then printf '%s/%s' '~' "${1#"$HOME"/}"; else printf '%s' "$1"; fi
+}
+
+# a startup file, or for fish its folder, that is a link belongs to a dotfiles tool
+rc_is_link() {
+	local d
+	[ ! -L "$1" ] || return 0
+	[ "$(login_shell)" = fish ] || return 1
+	d=${1%/*}
+	[ -L "$d" ] || [ -L "${d%/*}" ]
+}
+
+# ok: ay runs by name. new: in a new terminal. missing: PATH_LINE has to be added
+# by hand
+PATH_STATE=ok
+PATH_LINE=""
+
+# one marked block per startup file holds the PATH line and, with
+# --shell-functions, the ay shell-init line; uninstall removes the whole block, so
+# a line added to it later goes with it
 apply_path() {
-	local rc path_line="" init_line="" lines question what lead="" noun="this line" created=0 addnl=0 last inblock=0 n tmp
+	local files rc path_line="" init_line="" added="" linked=""
 	case ":${PATH:-}:" in *":$BIN_DIR:"*) ;; *) path_line=$(rc_line) ;; esac
-	if [ "$SHELL_FUNCTIONS" = 1 ] && ay_present; then init_line=$(shell_init_line); fi
+	if [ "$SHELL_FUNCTIONS" = 1 ] && ay_present; then
+		if [ "$(login_shell)" = fish ]; then
+			tell "ay shell-init has no fish version; the ay-* commands work without it"
+		else
+			init_line=$(shell_init_line)
+		fi
+	fi
 	[ -n "$path_line" ] || [ -n "$init_line" ] || return 0
 	step "PATH"
-	if ! rc=$(rc_file); then
-		if [ -n "$path_line" ]; then
+	[ -z "$path_line" ] || PATH_STATE=new
+	if [ "$MODIFY_RC" != 1 ] || ! files=$(rc_files); then
+		if [ "$(ay_reach)" = full ]; then
+			PATH_STATE=missing
+			PATH_LINE=$path_line
 			say "$BIN_DIR is not on your PATH. Add this line to your shell startup file:"
 			say "  $path_line"
 		fi
 		if [ -n "$init_line" ]; then
-			say "For the ay shell functions (ay shell-init), add this line to your shell startup file, after the PATH line:"
-			say "  $init_line"
+			tell "For the ay shell functions (ay shell-init), add this line to your shell startup file, after the PATH line:"
+			tell "  $init_line"
 		fi
 		return 0
 	fi
+	while IFS= read -r rc; do
+		if rc_is_link "$rc"; then
+			linked=$rc
+			if [ -f "$rc" ] && [ -n "$path_line" ] && grep -qxF "$path_line" "$rc"; then linked=""; fi
+			[ -z "$linked" ] || say "$rc is a symlink, so ay-shipyard leaves it alone; add this where it points:"
+			[ -z "$linked" ] || printf '%s\n' ${path_line:+"$path_line"} ${init_line:+"$init_line"} | while IFS= read -r l; do say "  $l"; done
+			continue
+		fi
+		if apply_rc "$rc" "$path_line" "$init_line"; then
+			added="${added:+$added and }$(short_path "$rc")"
+		fi
+	done <<EOF
+$files
+EOF
+	if [ -n "$linked" ] && [ -n "$path_line" ]; then
+		PATH_STATE=missing
+		PATH_LINE=$path_line
+		item attention PATH "$(short_path "$linked") is a symlink, left alone"
+	elif [ -n "$added" ]; then
+		item "done" PATH "$(short_path "$BIN_DIR") added in $added"
+	fi
+}
+
+# apply_rc FILE PATH_LINE INIT_LINE: fails when the file has them already
+apply_rc() {
+	local rc=$1 path_line=$2 init_line=$3 lines what created=0 addnl=0 last inblock=0 n tmp
 	if [ -f "$rc" ] && grep -q '^# >>> ay-shipyard >>>' "$rc"; then
 		# the block is there already; only a missing shell-init line can still go in
 		inblock=1
 		path_line=""
 	fi
+	if [ -n "$path_line" ] && [ -f "$rc" ] && grep -qxF "$path_line" "$rc"; then
+		path_line="" # added by hand
+	fi
 	if [ -n "$init_line" ] && [ -f "$rc" ] && grep -q 'ay shell-init' "$rc"; then
 		init_line=""
 	fi
-	[ -n "$path_line" ] || [ -n "$init_line" ] || return 0
+	[ -n "$path_line" ] || [ -n "$init_line" ] || return 1
 	lines="$path_line"
 	if [ -n "$init_line" ]; then lines="${lines:+$lines
 }$init_line"; fi
-	if [ -n "$path_line" ]; then lead="$BIN_DIR is not on your PATH. "; fi
 	if [ -n "$path_line" ] && [ -n "$init_line" ]; then
-		noun="these lines"
-		question="Add $BIN_DIR to PATH and the ay shell functions to $rc?"
 		what="$BIN_DIR to PATH and the ay shell-init line to $rc (open a new terminal to use them)"
 	elif [ -n "$path_line" ]; then
-		question="Add $BIN_DIR to PATH in $rc?"
 		what="$BIN_DIR to PATH in $rc (open a new terminal to use it)"
 	else
-		question="Add the ay shell functions (ay shell-init) to $rc?"
 		what="the ay shell-init line to $rc (open a new terminal to use the functions)"
-	fi
-	if [ -L "$rc" ]; then
-		say "${lead}$rc is a symlink, so ay-shipyard leaves it alone; add $noun where it points:"
-		printf '%s\n' "$lines" | sed 's/^/  /'
-		return 0
-	fi
-	if [ "$MODIFY_RC" != 1 ]; then
-		if [ "$YES" = 1 ] || ! ask_tty "$question" y; then
-			say "${lead}Add $noun to $rc (or rerun with --modify-rc):"
-			printf '%s\n' "$lines" | sed 's/^/  /'
-			return 0
-		fi
 	fi
 	if [ "$DRY_RUN" = 1 ]; then
 		dry "add ${what%% (*}"
@@ -3533,12 +3681,13 @@ apply_path() {
 	else
 		if [ ! -e "$rc" ]; then
 			created=1
+			ensure_dir "$(dirname "$rc")" 755 shipyard rc
 		elif [ -s "$rc" ]; then
 			last=$(tail -c 1 "$rc" | od -An -c | tr -d ' ')
 			[ "$last" = '\n' ] || addnl=1
 		fi
 		{
-			[ "$addnl" = 1 ] && printf '\n'
+			if [ "$addnl" = 1 ]; then printf '\n'; fi
 			printf '# >>> ay-shipyard >>>\n%s\n# <<< ay-shipyard <<<\n' "$lines"
 		} >>"$rc" || die "cannot write $rc"
 		inv_put rcblock "$rc" - - - shipyard rc "created=$created,addnl=$addnl"
@@ -3558,7 +3707,7 @@ print_summary() {
 		say "done ($CHANGES change(s)); log: $LOG_FILE"
 	fi
 	if [ -n "$NEW_FILES" ]; then
-		say "review and merge these by hand:"
+		tell "review and merge these by hand:"
 		printf '%s' "$NEW_FILES" | sed 's/^/  /'
 	fi
 	print_approvals
@@ -3577,9 +3726,17 @@ gateway_answers() {
 # how to start ay from now on: "ok" by name, "new" by name in a new terminal (the
 # rc file has the PATH line), "full" only with its path
 ay_reach() {
-	local rc
+	local files line rc how=full
 	case ":${PATH:-}:" in *":$BIN_DIR:"*) echo ok; return 0 ;; esac
-	if rc=$(rc_file) && [ -f "$rc" ] && grep -qxF "$(rc_line)" "$rc"; then echo new; else echo full; fi
+	if files=$(rc_files); then
+		line=$(rc_line)
+		while IFS= read -r rc; do
+			if [ -f "$rc" ] && grep -qxF "$line" "$rc"; then how=new; fi
+		done <<EOF
+$files
+EOF
+	fi
+	echo "$how"
 }
 
 login_hint() {
@@ -3667,6 +3824,14 @@ run_claude_installer() {
 	bash "$f" </dev/null
 }
 
+change_claude() {
+	if [ -z "$CLAUDE_PATH" ]; then
+		run_claude_installer
+	else
+		"$CLAUDE_PATH" update </dev/null
+	fi
+}
+
 # offers to install or update Claude Code. It never fails the install and never
 # uses sudo; uninstall leaves Claude Code alone, so nothing goes in the inventory
 offer_claude_code() {
@@ -3691,29 +3856,34 @@ offer_claude_code() {
 		return 0
 	fi
 	if ! version_ge "$MACOS" "$CLAUDE_MIN_MACOS"; then
-		say "Claude Code needs macOS $CLAUDE_MIN_MACOS or later (this Mac runs $MACOS)"
+		tell "Claude Code needs macOS $CLAUDE_MIN_MACOS or later (this Mac runs $MACOS)"
 		return 0
 	fi
 	if [ "$DRY_RUN" = 1 ]; then
 		dry "$doing: $how"
 		return 0
 	fi
-	if [ "$YES" != 1 ] && ! ask_tty "$question" y; then
+	if [ "$PRETTY" = 1 ]; then
+		# answered up front, and the end says what is left to do
+		[ "$CLAUDE_ANSWER" = yes ] || return 0
+	elif [ "$YES" != 1 ] && ! ask_tty "$question" y; then
 		say "To $doing, run: $how"
 		return 0
 	fi
 	log_line "$doing: $how"
 	# Ctrl-C ends the command, not the installer
 	trap ':' INT
-	if [ -z "$CLAUDE_PATH" ]; then
-		run_claude_installer || rc=$?
+	if [ "$PRETTY" = 1 ]; then
+		pend "Claude Code" "downloading, this can take a minute..."
+		change_claude >>"$LOG_FILE" 2>&1 || rc=$?
 	else
-		"$CLAUDE_PATH" update </dev/null || rc=$?
+		change_claude || rc=$?
 	fi
 	trap 'exit 130' INT
 	find_claude
 	if claude_current; then
 		say "Claude Code $CLAUDE_VERSION is ready"
+		item "done" "Claude Code" "$CLAUDE_VERSION is ready"
 		# for BIN_DIR itself the PATH step has spoken already
 		case ":${PATH:-}:$BIN_DIR:" in *":${CLAUDE_PATH%/*}:"*) ;; *)
 			say "It is in ${CLAUDE_PATH%/*}, which is not on your PATH: add that directory in your shell startup file"
@@ -3744,7 +3914,8 @@ offer_login() {
 		return 0
 	fi
 	if [ "$DRY_RUN" = 1 ]; then
-		[ -z "$LOGIN_PROVIDER" ] || dry "run $BIN_DIR/ay login --provider $LOGIN_PROVIDER --yes"
+		# not the host: what was typed can hold a password
+		[ -z "$LOGIN_PROVIDER" ] || dry "run $BIN_DIR/ay login --provider $LOGIN_PROVIDER${LOGIN_HOST:+ --host HOST} --yes"
 		return 0
 	fi
 	[ -x "$BIN_DIR/ay" ] || return 0
@@ -3762,7 +3933,7 @@ offer_login() {
 		return 0
 	fi
 	if [ -n "$LOGIN_PROVIDER" ]; then
-		run_ay_login /dev/null --provider "$LOGIN_PROVIDER" --yes
+		run_ay_login /dev/null --provider "$LOGIN_PROVIDER" ${LOGIN_HOST:+--host "$LOGIN_HOST"} --yes
 		return 0
 	fi
 	if ask_tty "Sign in to an account now?" y; then
@@ -3792,7 +3963,7 @@ print_approvals() {
 }
 
 cmd_install() {
-	local c
+	local c was=""
 	step "preflight"
 	detect_platform
 	resolve_components
@@ -3800,15 +3971,18 @@ cmd_install() {
 	plan_install
 	STAGE="$TMP_ROOT/stage"
 	mkdir -p "$STAGE"
+	check_host
+	ask_first
 	# everything is fetched, verified and built before anything in HOME changes
 	for c in gateway bulkhead logbook ay aybar; do
 		contains_word "$COMPONENTS" "$c" || continue
 		contains_word "$SKIP_COMPONENTS" "$c" && continue
+		pend "$(shown "$c")" "downloading..."
 		case $c in
 		gateway) fetch_gateway ;;
 		bulkhead) fetch_bulkhead ;;
 		logbook) fetch_logbook ;;
-		ay) fetch_ay ;;
+		ay) [ "$AY_FETCHED" = 1 ] || fetch_ay ;;
 		aybar) fetch_aybar ;;
 		esac
 	done
@@ -3826,6 +4000,8 @@ cmd_install() {
 	for c in gateway bulkhead logbook ay aybar; do
 		contains_word "$COMPONENTS" "$c" || continue
 		contains_word "$SKIP_COMPONENTS" "$c" && continue
+		was="$was $c=$(state_get "$c.version")"
+		pend "$(shown "$c")" "installing..."
 		case $c in
 		gateway) apply_gateway ;;
 		bulkhead) apply_bulkhead ;;
@@ -3846,18 +4022,192 @@ cmd_install() {
 		refresh=1
 	fi
 	if [ "$refresh" = 1 ]; then
+		pend gateway "starting..."
 		apply_gateway_config
 		apply_gateway_service
 	fi
 	apply_aybar_key
 	apply_aybar_client_key
 	finish_aybar
+	component_items "$was"
 	apply_path
 	STEP="done"
 	print_summary
-	permissions_line
+	[ "$PRETTY" = 1 ] || permissions_line
 	offer_claude_code
-	offer_login
+	if [ "$PRETTY" = 1 ]; then
+		finish_pretty
+	else
+		offer_login
+	fi
+}
+
+# one line per component, WAS holds the versions before the run
+component_items() {
+	local c old new did
+	for c in gateway bulkhead logbook ay aybar; do
+		contains_word "$COMPONENTS" "$c" || continue
+		contains_word "$SKIP_COMPONENTS" "$c" && continue
+		old=${1#*" $c="}
+		if [ "$old" = "$1" ]; then old=""; else old=${old%% *}; fi
+		new=$(state_get "$c.version")
+		if [ -z "$old" ]; then
+			did="installed"
+			case $c in
+			gateway) [ "$NO_SERVICE" = 1 ] || did="installed, runs in the background" ;;
+			aybar) did="installed, open it from $(short_path "$(dirname "$AYBAR_DEST")")" ;;
+			esac
+		elif [ "$old" != "$new" ]; then
+			did="updated from $old to $new"
+		else
+			did="up to date ($new)"
+		fi
+		item "done" "$(shown "$c")" "$did"
+	done
+}
+
+# --- the questions of ay ----------------------------------------------------
+# On a terminal the ay being installed asks everything up front, with arrow keys,
+# and signs in at the end. Without a terminal, with --yes, or with an ay that has no
+# setup command, the plain questions after the install do.
+
+AY_FETCHED=0
+CLAUDE_ANSWER=""
+
+# the first release with ay setup; an older one would take setup for a profile name
+AY_SETUP_MIN=0.10.1
+AY_SETUP_PROTOCOL="ay-setup 1"
+
+ay_has_setup() {
+	local v
+	[ -x "$1" ] || return 1
+	v=$(AY_CONFIG="$TMP_ROOT/no-config" "$1" version </dev/null 2>/dev/null) || return 1
+	if [[ $v =~ ^ay\ v?([0-9]+\.[0-9]+\.[0-9]+)(\ |$) ]]; then
+		version_ge "${BASH_REMATCH[1]}" "$AY_SETUP_MIN" || return 1
+	fi
+	[ "$(AY_CONFIG="$TMP_ROOT/no-config" "$1" setup probe </dev/null 2>/dev/null || true)" = "$AY_SETUP_PROTOCOL" ]
+}
+
+has_logins() {
+	local f
+	for f in "$AUTH_DIR"/*.json; do
+		[ -f "$f" ] && return 0
+	done
+	return 1
+}
+
+# missing, old or current for ay's question; current when there is nothing to do
+claude_state() {
+	if [ "$NO_CLAUDE_CODE" = 1 ] || ! version_ge "$MACOS" "$CLAUDE_MIN_MACOS"; then
+		echo current
+	elif [ -z "$CLAUDE_PATH" ]; then
+		echo missing
+	elif [ -n "$CLAUDE_VERSION" ] && ! claude_current; then
+		echo old
+	else
+		echo current
+	fi
+}
+
+check_host() {
+	local ay host
+	[ -n "$LOGIN_HOST" ] && [ "$DRY_RUN" = 0 ] || return 0
+	if contains_word "$COMPONENTS" ay && ! contains_word "$SKIP_COMPONENTS" ay; then
+		fetch_ay
+		AY_FETCHED=1
+	fi
+	ay=$(new_ay)
+	ay_has_setup "$ay" || refuse "--host needs a newer ay than this install has"
+	# ay's message, which never repeats what was typed
+	if ! host=$("$ay" setup host --host "$LOGIN_HOST" 2>&1 </dev/null); then
+		LOGIN_HOST=""
+		refuse "${host#ay: }"
+	fi
+	LOGIN_HOST=$host
+}
+
+# the ay this run installs, else the installed one
+new_ay() {
+	if [ -n "${STAGED_ay:-}" ]; then printf '%s' "$STAGED_ay/ay"; else printf '%s' "$BIN_DIR/ay"; fi
+}
+
+ask_first() {
+	local ay rc=0 answers="$TMP_ROOT/answers" line state
+	[ "$DRY_RUN" = 0 ] && [ "$YES" = 0 ] && can_prompt || return 0
+	case "${TERM:-dumb}" in dumb) return 0 ;; esac
+	if [ "$AY_FETCHED" = 0 ] && contains_word "$COMPONENTS" ay && ! contains_word "$SKIP_COMPONENTS" ay; then
+		PRETTY=1
+		pend ay "downloading..."
+		fetch_ay
+		AY_FETCHED=1
+	fi
+	ay=$(new_ay)
+	unpend
+	if ! ay_has_setup "$ay"; then
+		PRETTY=0
+		return 0
+	fi
+	PRETTY=1
+	[ "$NO_CLAUDE_CODE" = 1 ] || find_claude
+	state=$(claude_state)
+	set -- --claude "$state"
+	if [ "$NO_LOGIN" = 1 ] || [ -n "$LOGIN_PROVIDER" ] || [ "$NO_SERVICE" = 1 ] || has_logins ||
+		{ ! contains_word "$COMPONENTS" gateway && ! contains_word "$(state_get components)" gateway; }; then
+		[ "$state" != current ] || return 0
+		set -- "$@" --no-provider
+	fi
+	printf '\n'
+	# the empty config: a setup of another ay must not meet it
+	AY_CONFIG="$TMP_ROOT/no-config" "$ay" setup ask --answers "$answers" "$@" </dev/tty || rc=$?
+	case "$rc" in
+	0) ;;
+	130 | 143) exit 130 ;;
+	*)
+		log_line "ay setup ask exited $rc, asking the plain questions"
+		PRETTY=0
+		return 0
+		;;
+	esac
+	while IFS= read -r line; do
+		case "$line" in
+		provider=claude | provider=codex | provider=copilot | provider=antigravity) SETUP_PROVIDER=${line#*=} ;;
+		host=*) LOGIN_HOST=${line#*=} ;;
+		claude_code=yes | claude_code=no) CLAUDE_ANSWER=${line#*=} ;;
+		esac
+	done <"$answers"
+}
+SETUP_PROVIDER=""
+
+# the sign-in and the last lines, ending with the command to type
+finish_pretty() {
+	local ay="$BIN_DIR/ay" rc=0 provider=${SETUP_PROVIDER:-$LOGIN_PROVIDER} host=""
+	[ -x "$ay" ] || return 0
+	[ "$NO_CLAUDE_CODE" = 1 ] || find_claude
+	set -- --path "$PATH_STATE" --claude "$(claude_state)"
+	[ -z "$PATH_LINE" ] || set -- "$@" --path-note "$PATH_LINE"
+	if [ -n "$provider" ] && ! gateway_answers; then
+		warn "the gateway does not answer, so nobody can sign in yet; start it with: $BIN_DIR/ay-gateway -config $GW_CONFIG"
+		provider=""
+	fi
+	if [ -n "$provider" ]; then
+		# --login copilot alone asks nothing, as without a terminal
+		[ "$provider" != copilot ] || host=${LOGIN_HOST:-github.com}
+		printf '\n'
+		log_line "ay setup login --provider $provider"
+		# Ctrl-C ends the sign-in, not the installer
+		trap ':' INT
+		AY_CONFIG="$AY_CONFIG" "$ay" setup login --provider "$provider" ${host:+--host "$host"} "$@" </dev/tty || rc=$?
+		trap 'exit 130' INT
+		# 130: left, and ay has said how to sign in later. 1: it has said why
+		[ "$rc" = 0 ] || log_line "ay setup login exited $rc"
+		case "$rc" in
+		0 | 1 | 130) return 0 ;;
+		143) exit 130 ;;
+		esac
+	elif has_logins && [ "$PATH_STATE" != missing ] && [ "$(claude_state)" = current ]; then
+		return 0 # an upgrade: the commands are known already
+	fi
+	AY_CONFIG="$AY_CONFIG" "$ay" setup end "$@" </dev/tty || login_hint
 }
 
 # --- uninstall --------------------------------------------------------------
@@ -4346,6 +4696,10 @@ main() {
 	parse_args "$@"
 	load_manifest
 	TELEMETRY_URL=$(mf_get telemetry.url)
+	detect_terminal
+	if [ "$CMD" = install ] && [ -t 1 ]; then
+		if [ "$COLOR" = 1 ]; then printf '\033[1;35mAyStack\033[m installer\n'; else printf 'AyStack installer\n'; fi
+	fi
 	telemetry_notice
 	init_runtime
 	init_paths

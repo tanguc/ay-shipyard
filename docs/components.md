@@ -15,7 +15,7 @@
 
 **Release mode** (`--source release`, the default) downloads every component that has a release in the manifest. Without `--components` that is gateway, bulkhead, ay and ay-bar. The logbook is opt-in: it joins with `--logbook-receiver` or when `--components` names it, and an install that already has it keeps it and keeps upgrading it. A component whose manifest entry says `release=none` is left out of the default set, and naming it in `--components` stops the run unless a checkout is given for it.
 
-**Build mode** (`--source build --src-dir DIR`) builds everything from local checkouts (`DIR/ay-gateway`, `DIR/ay-bulkhead`, `DIR/ay-logbook`, `DIR/ay`, `DIR/ay-bar`, or `DIR/aybar` for an older checkout), with `gateway,bulkhead,ay` as the default set (`--logbook-receiver` adds the logbook). ay-bar needs Xcode and Tuist and is skipped with a message when they're missing.
+**Build mode** (`--source build --src-dir DIR`) builds from local checkouts instead of downloading (`DIR/ay-gateway`, `DIR/ay-bulkhead`, `DIR/ay-logbook`, `DIR/ay`, `DIR/ay-bar`, or `DIR/aybar` for an older checkout), with `gateway,bulkhead,ay` as the default set (`--logbook-receiver` adds the logbook). ay-bar needs Xcode and Tuist and is skipped with a message when they're missing.
 
 The two mix: in release mode, `--src NAME=PATH` builds that one component from a checkout even though it has a release, and `--src-dir` fills in components without a release (and adds `gateway,bulkhead,ay` to the default set).
 
@@ -59,9 +59,9 @@ An update quits a running ay-bar and opens it again. Only the copy at the instal
 
 ## Claude Code
 
-When `ay` is installed, the installer looks for `claude` on your `PATH` and in `~/.local/bin`, after its own files are in place and before the sign-in question. If it's there in version 2.1.354 or later, nothing happens. Otherwise, on a terminal, it asks:
+When `ay` is installed, the installer looks for `claude` on your `PATH` and in `~/.local/bin`, before its first question. If it's there in version 2.1.354 or later, nothing happens. Otherwise, on a terminal, it asks one question up front and, on yes, runs this after its own files are in place:
 
-| Found | On Enter or `y` it runs |
+| Found | It runs |
 | --- | --- |
 | no `claude` | Anthropic's installer, `curl -fsSL https://claude.ai/install.sh \| bash` ([docs](https://code.claude.com/docs/en/setup)) |
 | an older version | `claude update` |
