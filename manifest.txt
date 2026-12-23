@@ -46,13 +46,13 @@ logbook.min_macos=12.0
 
 # AyBar menu bar app, one universal zip
 aybar.release=github
-aybar.version=0.4.0
+aybar.version=0.4.1
 aybar.repo=https://github.com/tanguc/ay-bar
 aybar.src_name=ay-bar
 aybar.release_base=https://github.com/tanguc/ay-bar/releases/download
 aybar.asset=AyBar_{version}_darwin_{arch}.zip
 aybar.arch=universal
-aybar.sha256.universal=4569fd91f31a77ec5c2883650806e23741911760d2ed686c875bb384114e8b07
+aybar.sha256.universal=a457b95cdc6bd70e8523d522052254d48fc542e7105740f85dc7f74c75e5ff68
 aybar.bundle_id=com.tanguc.aybar
 aybar.min_macos=15.0
 
