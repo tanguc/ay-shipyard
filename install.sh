@@ -69,7 +69,7 @@ logbook.min_macos=12.0
 # asset_next: the name of the zip from the release that renames the app; the
 # cascade makes it the asset when it moves to that release
 aybar.release=github
-aybar.version=0.5.0
+aybar.version=0.5.1
 aybar.max_version=0.5
 aybar.repo=https://github.com/tanguc/ay-bar
 aybar.src_name=ay-bar
@@ -77,7 +77,7 @@ aybar.release_base=https://github.com/tanguc/ay-bar/releases/download
 aybar.asset=ay-bar_{version}_darwin_{arch}.zip
 aybar.asset_next=ay-bar_{version}_darwin_{arch}.zip
 aybar.arch=universal
-aybar.sha256.universal=86f9880d989a05e668f0554578d9b9a0a5fa37fbcd4271b83a8e71ef72818224
+aybar.sha256.universal=f907f36a6ae623db19194c722913d3391a03fc10747aecd1abb2fa5d4a225588
 aybar.bundle_id=com.tanguc.aybar
 aybar.min_macos=15.0
 
