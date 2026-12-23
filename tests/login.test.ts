@@ -472,7 +472,7 @@ describe("README", () => {
 
   test("every link to a file and its heading exists", () => {
     const slug = (h: string) => h.toLowerCase().replace(/[^a-z0-9 -]/g, "").replaceAll(" ", "-");
-    const files = ["README.md", ...readdirSync(join(ROOT, "docs")).map((f) => `docs/${f}`)];
+    const files = ["README.md", ...readdirSync(join(ROOT, "docs")).filter((f) => f.endsWith(".md")).map((f) => `docs/${f}`)];
     for (const f of files) {
       for (const [, to] of readFileSync(join(ROOT, f), "utf8").matchAll(/\]\((?!https?:)([^)]+)\)/g)) {
         const [path, anchor] = to.split("#");
@@ -486,9 +486,9 @@ describe("README", () => {
   });
 
   test("no em-dashes, and the app is ay-bar", () => {
-    for (const text of [readme, ...readdirSync(join(ROOT, "docs")).map(doc)]) {
+    for (const text of [readme, ...readdirSync(join(ROOT, "docs")).filter((f) => f.endsWith(".md")).map(doc)]) {
       expect(text).not.toContain("\u2014");
-      expect(text.replaceAll("AyBar.app", "").replaceAll("Logs/AyBar", "")).not.toContain("AyBar");
+      expect(text.replaceAll("AyBar.app", "").replaceAll(/(Logs|Application Support)\/AyBar/g, "")).not.toContain("AyBar");
     }
   });
 });
