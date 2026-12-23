@@ -835,6 +835,7 @@ init_paths() {
 	MGMT_KEY_FILE="$AY_CONFIG_DIR/$AY_GATEWAY_NAME.management-key"
 	INSTALL_ID_FILE="$AY_CONFIG_DIR/install-id"
 	AYBAR_DIR="$HOME/.aybar"
+	AYBAR_DATA="$HOME/Library/Application Support/AyBar"
 	AYBAR_CREDS="$AYBAR_DIR/credentials.json"
 	AYBAR_GW_JSON="$HOME/.config/aybar/gateway.json"
 	LB_CONFIG_DIR="$HOME/.config/llm-archive"
@@ -4234,6 +4235,27 @@ safe_rm_rf() {
 	rm -rf "$p"
 }
 
+# prints the PATH line of our block in RC when claude would be gone without it: it
+# is in ~/.local/bin, and nothing else in the startup files adds that
+path_line_for_claude() {
+	local line f
+	[ -x "$HOME/.local/bin/claude" ] || return 1
+	line=$(awk '/^# >>> ay-shipyard >>>/ { b = 1; next } /^# <<< ay-shipyard <<</ { b = 0 } b && /\.local\/bin/ && !/shell-init/ { print; exit }' "$1")
+	[ -n "$line" ] || return 1
+	set -- "$1"
+	case "$1" in
+	*/.zshrc) set -- "$1" "${1%/*}/.zprofile" "${1%/*}/.zlogin" "$HOME/.zshenv" ;;
+	*.fish) set -- "$1" "${1%/conf.d/*}/config.fish" ;;
+	esac
+	for f in "$@"; do
+		[ -f "$f" ] || continue
+		if awk '/^# >>> ay-shipyard >>>/ { b = 1 } !b && !/^[ \t]*#/ && /\.local\/bin/ { hit = 1 } /^# <<< ay-shipyard <<</ { b = 0 } END { exit !hit }' "$f"; then
+			return 1
+		fi
+	done
+	printf '%s' "$line"
+}
+
 remove_rc_block() {
 	local rc=$1 extra=$2 tmp after
 	[ -f "$rc" ] || return 0
@@ -4244,6 +4266,14 @@ remove_rc_block() {
 	grep -q '^# >>> ay-shipyard >>>' "$rc" || return 0
 	if [ "$DRY_RUN" = 1 ]; then
 		dry "remove the ay-shipyard PATH block from $rc"
+		return 0
+	fi
+	if keep=$(path_line_for_claude "$rc"); then
+		tmp="$rc.ay-shipyard-tmp.$$"
+		KEEP=$keep awk '/^# >>> ay-shipyard >>>/ { skip = 1; print ENVIRON["KEEP"]; next } /^# <<< ay-shipyard <<</ { skip = 0; next } !skip' "$rc" >"$tmp" || return 1
+		chmod "$(stat -f %Lp "$rc")" "$tmp" 2>/dev/null || true
+		mv -f "$tmp" "$rc"
+		say "kept the PATH line in $(short_path "$rc"), because Claude Code is in ~/.local/bin too"
 		return 0
 	fi
 	after=$(awk '/^# <<< ay-shipyard <<</ { seen = 1; next } seen { n++ } END { print n + 0 }' "$rc")
@@ -4268,7 +4298,7 @@ remove_rc_block() {
 }
 
 cmd_uninstall() {
-	local kind path sha origin backup comp class extra cur label line n removed=0 dirs app
+	local kind path sha origin backup comp class extra cur label line n removed=0 dirs app had_ay=0 prefs
 	step "uninstall"
 	if [ -n "$OPT_COMPONENTS" ]; then
 		printf 'error: uninstall always removes every component; drop --components\n' >&2
@@ -4302,6 +4332,7 @@ cmd_uninstall() {
 	log_line "uninstall (purge=$PURGE force=$FORCE)"
 	restore_kept
 	[ -f "$INVENTORY" ] || : >"$INVENTORY"
+	[ -z "$(awk -F'\t' '$6 == "ay"' "$INVENTORY")" ] || had_ay=1
 	dirs="$TMP_ROOT/dirs"
 	awk -F'\t' '$1 == "dir"' "$INVENTORY" >"$TMP_ROOT/dirlines"
 	awk -F'\t' '$1 == "dir" { print length($2) "\t" $2 "\t" $7 }' "$INVENTORY" | sort -rn | cut -f2- >"$dirs"
@@ -4422,6 +4453,14 @@ EOF2
 				;;
 			esac
 		done <"$dirs"
+		if [ "$PURGE" = 1 ]; then
+			if [ -d "$HOME/Library/Caches/ay" ] && [ "$had_ay" = 1 ]; then dry "remove $HOME/Library/Caches/ay"; fi
+			if [ -n "$(awk -F'\t' -v p="$AYBAR_DIR" '$1 == p' "$dirs")" ]; then
+				for path in "$AYBAR_DATA/Probe" "$HOME/Library/Preferences/$(mf_get aybar.bundle_id).plist"; do
+					if [ -e "$path" ]; then dry "remove $path"; fi
+				done
+			fi
+		fi
 		say "dry run: nothing was changed"
 		return 0
 	fi
@@ -4436,12 +4475,36 @@ EOF2
 		rm -f "$AYBAR_DIR/settings.json" "$AYBAR_DIR/status.json"
 		safe_rm_rf "$HOME/Library/Logs/AyBar"
 		safe_rm_rf "$HOME/Library/Logs/ay-bar"
+		safe_rm_rf "$AYBAR_DATA/Probe"
+		rmdir "$AYBAR_DATA" 2>/dev/null || true
+		if [ -d "$AYBAR_DATA" ]; then keep_note "$AYBAR_DATA (holds files that are not from ay-bar)"; fi
+		# through defaults: a deleted plist alone comes back from its cache
+		prefs="$(mf_get aybar.bundle_id)"
+		if [ -f "$HOME/Library/Preferences/$prefs.plist" ]; then
+			defaults delete "$prefs" >/dev/null 2>&1 || true
+			rm -f "$HOME/Library/Preferences/$prefs.plist"
+		fi
+	elif [ "$PURGE" = 1 ]; then
+		for path in "$AYBAR_DATA" "$HOME/Library/Preferences/$(mf_get aybar.bundle_id).plist"; do
+			if [ -e "$path" ]; then keep_note "$path (ay-bar was there before ay-shipyard)"; fi
+		done
 	fi
-	if [ -d "$PLUGINS_DIR/.shadow" ]; then
-		# copies the gateway makes of the plugins it loaded
-		find "$PLUGINS_DIR/.shadow" -maxdepth 1 -type f -name 'ay-plugin-*' -delete 2>/dev/null || true
-		rmdir "$PLUGINS_DIR/.shadow" 2>/dev/null || true
+	if [ "$PURGE" = 1 ] && [ "$had_ay" = 1 ]; then
+		rm -f "$HOME/Library/Caches/ay/claude-version.json"
+		rmdir "$HOME/Library/Caches/ay" 2>/dev/null || true
+		if [ -d "$HOME/Library/Caches/ay" ]; then keep_note "$HOME/Library/Caches/ay (holds files that are not from ay)"; fi
 	fi
+	# copies the gateway made of the plugins it loaded, next to each of them
+	for path in "$PLUGINS_DIR/.shadow" "$PLUGINS_DIR"/*/*/.shadow; do
+		[ -d "$path" ] && [ ! -L "$path" ] || continue
+		if [ "$PURGE" != 1 ] && [ "$path" != "$PLUGINS_DIR/.shadow" ]; then
+			keep_note "$path (the gateway's copies of its plugins; --purge removes them)"
+			: >>"$KEPT_FILE"
+			continue
+		fi
+		find "$path" -maxdepth 1 -type f \( -name 'ay-plugin-*' -o -name '.ay-plugin-*' \) -delete 2>/dev/null || true
+		rmdir "$path" 2>/dev/null || true
+	done
 
 	if [ -n "$(awk -F'\t' '$1 != "dir"' "$INVENTORY")" ]; then
 		say "uninstall incomplete; still recorded in $INVENTORY:"

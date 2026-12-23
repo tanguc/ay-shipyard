@@ -15,4 +15,6 @@ if [ "${3:-}" = loginItemMovedToNewName ]; then
 	[ -d "$AY_SHIPYARD_APPLICATIONS_DIR/AyBar.app" ] && stub_log "AyBar.app still there"
 	exit 0
 fi
+# never touch the real preferences: cfprefsd ignores HOME
+[ "${1:-}" = delete ] && exit 0
 exec /usr/bin/defaults "$@"

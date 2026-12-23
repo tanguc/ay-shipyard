@@ -59,7 +59,7 @@ command -v ay >/dev/null && eval "$(ay shell-init zsh)"
 # <<< ay-shipyard <<<
 ```
 
-(`bash` instead of `zsh` in a bash rc file.) `--no-modify-rc` prints the lines and writes nothing. fish has no `ay shell-init`; its commands work without it. The block is added once, and a later `--shell-functions` run that finds it without the `ay shell-init` line adds only that line inside it; a rc file that already has an `ay shell-init` line of yours gets none. A block from an earlier release that already has the line keeps it. Uninstall removes the whole block and nothing else, restoring the file byte for byte (including a missing final newline, and deleting the file if the installer created it). An rc file that is a symlink, for example one managed by a dotfiles tool, is never written through.
+(`bash` instead of `zsh` in a bash rc file.) `--no-modify-rc` prints the lines and writes nothing. fish has no `ay shell-init`; its commands work without it. The block is added once, and a later `--shell-functions` run that finds it without the `ay shell-init` line adds only that line inside it; a rc file that already has an `ay shell-init` line of yours gets none. A block from an earlier release that already has the line keeps it. Uninstall removes the whole block and nothing else, restoring the file byte for byte (including a missing final newline, and deleting the file if the installer created it). One exception: when `claude` is in `~/.local/bin` and no other line in your startup files adds that folder, the `PATH` line stays without the markers, so `claude` still works, and the run says so. An rc file that is a symlink, for example one managed by a dotfiles tool, is never written through.
 
 ## Sign-in
 
@@ -85,7 +85,7 @@ Build mode runs `go build` (and Tuist and `xcodebuild` for ay-bar) in your check
 
 ## The gateway's own files
 
-At runtime ay-gateway creates `~/.ay-gateway/kv.db`, shadow copies of loaded plugins in `<plugins.dir>/.shadow/`, `$TMPDIR/ay-pluginhost/`, and, when the control panel is on, `~/.config/ay-gateway/static/management.html`. The installer turns the control panel off. The gateway contacts upstream services at startup (model catalogs, client version checks); that is the gateway's behavior, not the installer's. ay-shipyard itself sends nothing anywhere except the release downloads and the one event described under [Telemetry](../README.md#telemetry). Installing or updating Claude Code runs Anthropic's own tools, which download from Anthropic.
+At runtime ay-gateway creates `~/.ay-gateway/kv.db`, shadow copies of loaded plugins in `<plugins.dir>/darwin/<arch>/.shadow/`, `$TMPDIR/ay-pluginhost/`, and, when the control panel is on, `~/.config/ay-gateway/static/management.html`. The installer turns the control panel off. The gateway contacts upstream services at startup (model catalogs, client version checks); that is the gateway's behavior, not the installer's. ay-shipyard itself sends nothing anywhere except the release downloads and the one event described under [Telemetry](../README.md#telemetry). Installing or updating Claude Code runs Anthropic's own tools, which download from Anthropic.
 
 ## Uninstall
 
@@ -94,13 +94,13 @@ At runtime ay-gateway creates `~/.ay-gateway/kv.db`, shadow copies of loaded plu
 ./install.sh uninstall --purge    # remove those too (asks, or --yes)
 ```
 
-Uninstall stops the agents, removes every file in the state manifest (newest first), restores backups of files it had taken over, removes the rc block and the directories it created once they are empty, then deletes its own state and log.
+Uninstall stops the agents, removes every file in the state manifest (newest first), restores backups of files it had taken over, removes the rc block (see [PATH](#path-and-shell-functions) for when its `PATH` line stays) and the directories it created once they are empty, then deletes its own state and log.
 
 - A file changed since install is kept and reported, and the state manifest stays so a later `uninstall --force` can finish. A recorded `ay-*` link that is no longer a link to `ay` counts as changed.
 - When the `ay` it removes is the one it installed, the `ay-*` links `ay login` made after the install go too: symlinks in the bin dir whose target is `ay` (or the path of that `ay`). Regular files and links to anything else stay.
 - ay-bar is quit before its app is removed, only when it runs from the installed path. An `AyBar.app` from an earlier ay-shipyard is removed the same way.
 - Configs, the management key file and the auth dir are kept unless `--purge`. The copy of the client key in `~/.config/aybar/gateway.json` goes, unless you edited it. `~/.local/share/ay-shipyard/kept.tsv` lists what stayed, so a later install, or `uninstall --purge` on its own, still knows ay-shipyard made it. A kept gateway config still starts with the `# written by ay-shipyard` header, so a later install reuses it, with the same client key.
-- `--purge` deletes only what ay-shipyard created: an auth dir that existed before, or a config that was yours before `--adopt`, is left in place and reported. It takes ay-bar's own `settings.json`, `status.json` and its logs (`~/Library/Logs/AyBar`, `~/Library/Logs/ay-bar`) too when the installer created `~/.aybar`.
+- `--purge` deletes only what ay-shipyard created: an auth dir that existed before, or a config that was yours before `--adopt`, is left in place and reported. It takes ay-bar's own `settings.json`, `status.json` and its logs (`~/Library/Logs/AyBar`, `~/Library/Logs/ay-bar`) too when the installer created `~/.aybar`, and with them `~/Library/Application Support/AyBar/Probe` and the preferences (`defaults delete com.tanguc.aybar`). When the installer installed `ay`, `~/Library/Caches/ay` goes. The gateway's shadow copies of the plugins go as well. A plain uninstall keeps all of these; what `--purge` leaves is listed.
 - Service logs the agents wrote are removed; other files in the log directories are kept unless `--purge`.
 - Claude Code is never removed, whoever installed it.
 - `$TMPDIR/ay-pluginhost` is left alone, even with `--purge`: every gateway of the same user shares it.
