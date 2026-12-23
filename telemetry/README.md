@@ -82,7 +82,7 @@ The answer is 204, or 400, 413, 415 or 429 with an empty body. An unknown field 
 
 The sender cleans each message. Before it stores one, the receiver cleans it again with `clean()`: emails, tokens and long secrets, URL logins and query strings, paths in home, temp and volume folders, IP addresses other than loopback, `*.ghe.com` tenants and `*.local` host names are replaced by a placeholder such as `<email>`. This works on patterns, so it is a safety net and no guarantee: a sender must not rely on it.
 
-Each error is stored as one row with the arrival time, the IP address and the location looked up from it, the same as an install event and with no expiry. Errors have their own rate limit, so many of them don't push out install events.
+Each error is stored as one row with the arrival time, the IP address and the location looked up from it, the same as an install event and with no expiry. Errors have their own limits, so many of them don't push out install events: 20 reports a minute from everybody together, and 200,000 stored errors. Past either the answer is 429 and nothing is stored. `clean()` runs on input anybody can post, so its patterns must stay linear; a test holds a full report of hostile messages under 50 ms.
 
 ```json
 {"schema":1,"install_id":"3f9c2a64-7d1e-4b58-9a0c-5e2d8f6b1a73","source":"ay","versions":{"ay":"0.11.0","gateway":"0.2.1"},"macos":"26.6","arch":"arm64","events":[{"component":"gateway","code":"upstream_401","message":"claude answered 401","count":3,"first":"2026-12-23T09:00:00Z","last":"2026-12-23T09:05:10Z"}]}
