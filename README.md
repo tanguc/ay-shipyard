@@ -6,7 +6,7 @@
 
 One command that installs, updates and removes AyStack on a Mac: Claude Code on several AI accounts, through a gateway that runs on your own machine.
 
-You sign in to each account once. Then `ay` starts Claude Code on your default account, `ay-claude-work` on the Claude account you named work and `ay-codex-work` on the ChatGPT one, and a menu bar app shows how much of each limit is left. Everything goes into your home folder and the Applications folder, the installer keeps a list of every file it writes. `uninstall` removes the programs and keeps your settings and sign-ins; `uninstall --purge` removes those too.
+You sign in to each account once. Then `ay` starts Claude Code on your default account, `ay-claude-work` on the Claude account you named work and `ay-codex-work` on the ChatGPT one, and a menu bar app shows how much of each limit is left. Everything goes into your home folder and the Applications folder, and the installer keeps a list of every file it writes. `uninstall` removes the programs and keeps your settings and sign-ins; `uninstall --purge` removes those too.
 
 ## Quick start
 
