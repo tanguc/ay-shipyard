@@ -4,6 +4,6 @@
   "type": "module",
   "scripts": {
     "test": "bun test",
-    "lint": "bash -n install.sh && shellcheck -s bash install.sh"
+    "lint": "bash -n install.sh && /bin/sh -n install.sh && shellcheck -s bash install.sh"
   }
 }

@@ -3646,9 +3646,12 @@ apply_ay_links() {
 		warn "ay links exited $rc; the ay-* commands may be missing, run ay links to try again"
 	fi
 	# commands an older ay made under another name
+	out=$(printf '%s\n' "$out" | sed -n 's/^removed \(ay-[^ ]*\) (now \(ay-[^ ]*\))$/\1 is now \2/p')
 	while IFS= read -r f; do
-		notice "$f"
-	done < <(printf '%s\n' "$out" | sed -n 's/^removed \(ay-[^ ]*\) (now \(ay-[^ ]*\))$/\1 is now \2/p')
+		[ -z "$f" ] || notice "$f"
+	done <<-EOF
+	$out
+	EOF
 	while IFS= read -r f; do
 		[ -n "$f" ] || continue
 		inv_get "$f" >/dev/null && continue
