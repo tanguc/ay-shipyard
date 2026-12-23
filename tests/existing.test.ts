@@ -50,10 +50,10 @@ describe("foreign installs", () => {
     mkdirSync(sb.h(".local/bin"), { recursive: true });
     writeFileSync(sb.h(".local/bin/ay-gateway"), "#!/bin/sh\necho mine\n");
     const before = sb.snapshot();
-    const r = sb.run(args(sb));
+    const r = sb.run(args(sb, "--verbose"));
     expect(r.code).toBe(3);
     expect(r.err).toContain(`${sb.h(".local/bin/ay-gateway")} exists and was not installed by ay-shipyard`);
-    expect(r.err).toContain("--adopt");
+    expect(r.err).toContain("--replace-old");
     expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
   });
 
@@ -83,7 +83,7 @@ describe("foreign installs", () => {
     foreignPlist(sb, plist, sb.h(".config/ay-gateway/config.yaml"));
     sb.stub("launchctl", ["bootstrap", "gui/501", plist], { STUB_LAUNCHCTL_SPAWN: "0" });
     const foreignSha = sha256(plist).slice(0, 12);
-    const r = sb.run(args(sb));
+    const r = sb.run(args(sb, "--verbose"));
     expect(r.code).toBe(3);
     expect(r.err).toContain("com.tanguc.ay-gateway.plist exists and was not installed by ay-shipyard");
 
@@ -131,7 +131,7 @@ describe("foreign installs", () => {
     mkdirSync(sb.h(".config/ay-gateway"), { recursive: true });
     const mine = `# my own\nserver:\n  host: "127.0.0.1"\n  port: ${sb.port}\naccess:\n  api-keys:\n    - "my-own-key"\n`;
     writeFileSync(sb.h(".config/ay-gateway/config.yaml"), mine);
-    const r = sb.run(args(sb));
+    const r = sb.run(args(sb, "--verbose"));
     expect(r.code).toBe(3);
     expect(r.err).toContain("config.yaml exists and was not written by ay-shipyard");
     const a = sb.run(args(sb, "--adopt"));
@@ -153,7 +153,7 @@ describe("foreign installs", () => {
       mkdirSync(join(p, ".."), { recursive: true });
       writeFileSync(p, "old\n");
       const before = sb.snapshot();
-      const r = sb.run(args(sb, "--components", "gateway,bulkhead", "--src-dir", src));
+      const r = sb.run(args(sb, "--components", "gateway,bulkhead", "--src-dir", src, "--verbose"));
       expect(r.code).toBe(3);
       expect(r.err).toContain("another copy of plugin account-scope");
       expect(diffSnapshots(before, sb.snapshot())).toEqual([]);

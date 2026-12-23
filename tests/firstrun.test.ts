@@ -4,7 +4,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { existsSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BASH, diffSnapshots, INSTALL, loginGateway, realAy, Releases, ROOT, Sandbox, writeStackManifest, type Shas } from "./helpers";
+import { BASH, diffSnapshots, loginGateway, onTty, realAy, Releases, ROOT, Sandbox, writeStackManifest, type Shas, type Step } from "./helpers";
 
 setDefaultTimeout(180_000);
 
@@ -46,46 +46,6 @@ function args(sb: Sandbox, opts: { gateway?: string; ay?: string } = {}, extra =
     ay: { version: ay, shas: { "0.11.0": shas.ay, "0.10.0": shas.old, "0.9.0": shas.older }[ay]! },
   }, extra);
   return ["install", "--components", "gateway,bulkhead,ay", "--port", String(sb.port), "--manifest", mf, "--release-base-url", rel.url(), "--no-telemetry"];
-}
-
-// each step waits for a text, then types keys; "signed-in" ends the browser wait
-type Step = [see: string, keys: string];
-const EXPECT = `set timeout 60
-set stty_init "rows 24 cols 80"
-spawn {*}$argv
-foreach p $env(TTY_SEE) a $env(TTY_KEYS) {
-  expect {
-    -exact $p {}
-    timeout { exit 98 }
-    eof { exit 98 }
-  }
-  sleep 0.2
-  if {$a eq "signed-in"} { close [open $env(STUB_STATE)/signed-in w] } else { send -- $a }
-}
-expect {
-  eof {}
-  timeout { exit 97 }
-}
-catch wait r
-exit [lindex $r 3]
-`;
-
-function onTty(sb: Sandbox, a: string[], steps: Step[], extra: Record<string, string> = {}) {
-  const script = join(sb.root, "tty.exp");
-  writeFileSync(script, EXPECT);
-  const list = (n: 0 | 1) => steps.map((s) => `"${s[n].replace(/[[\]$"\\]/g, "\\$&").replaceAll("\r", "\\r").replaceAll("\x03", "\\003")}"`).join(" ");
-  // a longer run before this one would show through
-  for (const f of ["tty.out", "tty.err"]) rmSync(join(sb.root, f), { force: true });
-  const r = Bun.spawnSync(["/usr/bin/expect", script, BASH, INSTALL, ...a], {
-    cwd: sb.home,
-    env: { ...sb.env, ...extra, TTY_SEE: list(0), TTY_KEYS: list(1) },
-    // not pipes: the gateway started here outlives expect and would keep them open
-    stdout: Bun.file(join(sb.root, "tty.out")),
-    stderr: Bun.file(join(sb.root, "tty.err")),
-  });
-  const raw = readFileSync(join(sb.root, "tty.out"), "utf8") + readFileSync(join(sb.root, "tty.err"), "utf8");
-  const out = raw.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[=>]|\x1b\][^\x07]*\x07|\r/g, "");
-  return { code: r.exitCode ?? -1, out, raw };
 }
 
 const CLAUDE: Step[] = [

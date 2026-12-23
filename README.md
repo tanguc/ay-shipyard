@@ -115,6 +115,7 @@ curl -fsSL https://ay.sergentanguc.com/download | bash -s -- doctor
 | `ay: command not found` | open a new terminal. If it stays, add the line the installer printed, or `export PATH="$HOME/.local/bin:$PATH"` for zsh and bash, to your shell's startup file |
 | ``Next: run `ay login` to sign in`` | no account was added yet. Do that, then run `ay` |
 | `... exists and was not installed by ay-shipyard` | something of yours is at that path. `--adopt` backs it up and takes over, `uninstall` puts it back |
+| `An older AyStack that this installer did not make is on this Mac` | answer yes, or run the install command with `bash -s -- --replace-old`. The old setup goes to a backup, your sign-ins stay, and `restore` brings it back ([how](docs/behavior.md#replacing-an-older-setup)) |
 | `port 8317 is already in use` | another program has the port, or another user of this Mac runs a gateway on it. Stop it, or pass `--port 8417` |
 | `the gateway does not answer on port 8317` | read `~/Library/Logs/ay-gateway/gateway.err.log`, then run the install command again |
 | macOS says it could not verify an app | see [docs/approvals.md](docs/approvals.md). The apps are not notarized |

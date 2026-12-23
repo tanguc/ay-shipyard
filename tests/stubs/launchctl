@@ -49,7 +49,9 @@ print)
 	label=$(label_of_target "$1")
 	stub_log "print $*"
 	if [ -f "$state/$label.plist" ]; then
+		printf '\tpath = %s\n' "$(cat "$state/$label.path")"
 		echo "state = running"
+		if [ -f "$state/$label.pid" ]; then printf '\tpid = %s\n' "$(cat "$state/$label.pid")"; fi
 		exit 0
 	fi
 	echo "Could not find service \"$label\" in domain" >&2

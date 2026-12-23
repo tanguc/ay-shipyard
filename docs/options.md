@@ -1,10 +1,10 @@
 # Commands and flags
 
 ```
-install.sh [install|uninstall|status|doctor] [options]
+install.sh [install|uninstall|restore|status|doctor] [options]
 ```
 
-`install` is the default. `status` lists what is installed and the state of each recorded LaunchAgent. `doctor` runs read-only checks: versions, Claude Code (a missing or old one is a warning), PATH, LaunchAgents loaded, the gateway answering `/v1/models` with the client key, the management key file and the management API, plugin signatures, quarantine flags not approved yet, files that changed since install (a changed config is a warning, any other file a failure). Neither command writes anything, not even the log.
+`install` is the default. `restore` removes the new install and brings back the setup that `--replace-old` moved away (asks, or `--yes`). `status` lists what is installed and the state of each recorded LaunchAgent. `doctor` runs read-only checks: versions, Claude Code (a missing or old one is a warning), PATH, LaunchAgents loaded, the gateway answering `/v1/models` with the client key, the management key file and the management API, plugin signatures, quarantine flags not approved yet, files that changed since install (a changed config is a warning, any other file a failure). Neither `status` nor `doctor` writes anything, not even the log.
 
 | Flag | Effect |
 | --- | --- |
@@ -30,6 +30,8 @@ install.sh [install|uninstall|status|doctor] [options]
 | `--host HOST` | with `--login copilot`: the GitHub the account is on, `github.com` (default) or your company's such as `acme.ghe.com`. A copied page address is cut to its host and never logged. Needs ay 0.11.0 or later |
 | `--no-service` | write no LaunchAgents; the gateway is started by you |
 | `--adopt` | take over files of an install ay-shipyard didn't make, after backing them up |
+| `--replace-old` | move an older AyStack that ay-shipyard didn't make to a backup, install the new one and keep the sign-ins (see [behavior.md](behavior.md#replacing-an-older-setup)); not together with `--adopt` |
+| `--verbose` | when an older setup is in the way, list every file |
 | `--force` | replace or remove files ay-shipyard wrote that were changed since |
 | `--purge` | uninstall also removes configs, credentials and data |
 | `--use-sudo` | allow sudo for a target outside your home that you can't write |

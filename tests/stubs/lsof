@@ -5,4 +5,6 @@ if [ -n "${STUB_LSOF_OUTPUT:-}" ]; then
 	printf '%s\n' "$STUB_LSOF_OUTPUT"
 	exit 0
 fi
+# the real one, for the port and the processes of a sandbox
+if [ "${STUB_LSOF_LIVE:-}" = 1 ]; then exec /usr/sbin/lsof "$@"; fi
 exit 1

@@ -1,0 +1,18 @@
+#!/bin/bash
+# fake brew: "services stop|start NAME" on the fake launchd, with the plist where Homebrew puts it
+. "$(dirname "$0")/_lib.sh"
+stub_log "$*"
+[ "${1:-}" = services ] || exit 0
+plist="$HOME/Library/LaunchAgents/homebrew.mxcl.$3.plist"
+launchctl="$(dirname "$0")/launchctl"
+case "$2" in
+stop)
+	[ -f "$plist" ] || exit 1
+	"$launchctl" bootout "gui/501/homebrew.mxcl.$3"
+	mv "$plist" "$STUB_STATE/brew.$3.plist"
+	;;
+start)
+	mv "$STUB_STATE/brew.$3.plist" "$plist" || exit 1
+	"$launchctl" bootstrap gui/501 "$plist"
+	;;
+esac

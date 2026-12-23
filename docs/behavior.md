@@ -15,6 +15,22 @@ With sudo allowed it runs `sudo -v` once and then one `sudo` command per step, p
 
 Before changing anything it checks every target. A binary, config, plist or app at one of its paths that isn't in its state manifest stops the install, as does a loaded job with ay-shipyard's label that isn't from its plist, a Homebrew service running a gateway, or anything else listening on the port (`lsof -nP -iTCP:<port> -sTCP:LISTEN`; the message names the process). `lsof` shows only your own processes, so it also tries to connect: a port held by another user of the Mac, such as their gateway, stops the install too. With `--adopt` it backs the files up under `~/.local/share/ay-shipyard/backups/adopted/`, boots out a foreign job before replacing its plist, and uninstall later puts the originals back and loads the job again if it was loaded. A foreign config is never rewritten, even when adopted: it is kept as is and used, and its client key is not printed. `--adopt` still refuses a LaunchAgent that runs the gateway with a config at another path, and a job loaded from a plist somewhere else, because taking those over would change which config runs.
 
+An `AyBar.app` or `ay-bar.app` you put there yourself stops nothing: the run says that it stays, in one line.
+
+## Replacing an older setup
+
+When what is in the way is an older or hand-made AyStack, the installer offers to replace it: one question on a terminal (the default is no), and without a terminal a short message with the command. `--yes` doesn't answer that question. `--replace-old` does it without asking, `--replace-old --dry-run` lists every step, and `--verbose` adds the list of files to the message.
+
+It stops the gateway on the port, then moves its programs, plugins, LaunchAgent, gateway config, ay config and ay-bar app to `~/.local/share/ay-shipyard/replaced/<date>/`, and the `ay-*` and `tosun-*` links to an `ay` with them. Then it installs as usual.
+
+- Only a program named ay-gateway, tosun-gateway, cliproxyapi or cli-proxy-api that runs as you and serves the port is stopped. A Homebrew service is stopped with `brew services stop`. Any other program on the port stops the install.
+- A config that is a link is moved as a link. The file it points to, in a dotfiles repo say, isn't touched. Neither is a config somewhere else that the old LaunchAgent names.
+- The sign-ins in the `auth-dir` of the old gateway config are copied to `~/.ay-gateway` with mode 0600. When it already is that folder they stay where they are. `ay` can't make a command for a sign-in it didn't do itself, so run `ay login` once for each account.
+- A gateway on another port keeps running. When it uses the same `ay-gateway` file, it starts with the new one after its next restart. The run says so, and also when the old ay config has several gateways or profiles, because the new one starts with the defaults.
+- Scripts and links to other programs in the bin directory stay.
+
+If anything fails before the new gateway answers, the files the run installed are removed, everything goes back and the old gateway is started again. Later, `restore` does the same: it uninstalls the new one, puts what it had at the same places into `newer/` in the backup, and starts the old gateway. A sign-in that was renewed meanwhile is copied back, because the older copy of it no longer works. `uninstall`, with `--purge` too, leaves the backup alone; delete the folder when you don't need it any more.
+
 ## Config files
 
 A config ay-shipyard wrote and you didn't touch is updated in place when a later run has something new for it. A config you edited is kept; the new version goes next to it as `config.yaml.new`, and the run says so. A run with nothing new leaves an edited config alone and writes no `.new` file. What our own tools write does not count as your edit: `doctor` doesn't warn about it and no `.new` file appears for it.
@@ -78,7 +94,7 @@ An upgrade with accounts already signed in asks nothing. `--login PROVIDER` sign
 
 ## LaunchAgents
 
-The labels are `com.tanguc.ay-gateway`, `com.tanguc.ay-logbook-writer` and `com.tanguc.ay-logbook-sender`. An install keeps the labels it was made with: an older install under other labels is upgraded and uninstalled under those, read from its state manifest. `AY_SHIPYARD_LABEL_PREFIX` sets another prefix for a fresh install (a throwaway label for a real launchd test, say); changing it on an installed machine needs an uninstall first. A job with another label, like a `local.ay-gateway` you run yourself, is never touched; only the port check notices it when it holds the same port. The installer writes the plist with absolute paths (launchd doesn't expand `~`), boots out a loaded job with the same label, then runs `launchctl bootstrap gui/<uid>` and `kickstart`, and waits for the health check. Uninstall boots the jobs out before it removes their binaries. When HOME or the install paths sit on an external volume it warns that launchd jobs may be denied access at login.
+The labels are `com.tanguc.ay-gateway`, `com.tanguc.ay-logbook-writer` and `com.tanguc.ay-logbook-sender`. An install keeps the labels it was made with: an older install under other labels is upgraded and uninstalled under those, read from its state manifest. `AY_SHIPYARD_LABEL_PREFIX` sets another prefix for a fresh install (a throwaway label for a real launchd test, say); changing it on an installed machine needs an uninstall first. A job with another label, like a `local.ay-gateway` you run yourself, is left alone unless it holds the same port and you agree to [replace it](#replacing-an-older-setup). The installer writes the plist with absolute paths (launchd doesn't expand `~`), boots out a loaded job with the same label, then runs `launchctl bootstrap gui/<uid>` and `kickstart`, and waits for the health check. Uninstall boots the jobs out before it removes their binaries. When HOME or the install paths sit on an external volume it warns that launchd jobs may be denied access at login.
 
 ## Secrets
 

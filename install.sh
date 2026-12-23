@@ -100,7 +100,7 @@ AY_SHIPYARD_MANIFEST
 
 usage() {
 	cat <<'EOF'
-usage: install.sh [install|uninstall|status|doctor] [options]
+usage: install.sh [install|uninstall|restore|status|doctor] [options]
 
   --components LIST      gateway,bulkhead,logbook,ay-bar,ay (default: every component
                          with a release except logbook, which stays when it is
@@ -139,6 +139,9 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --no-service           do not write or load LaunchAgents
   --adopt                take over an existing install not made by ay-shipyard
                          (backs it up first; uninstall restores it)
+  --replace-old          move an older AyStack this installer did not make (gateway,
+                         ay, configs, LaunchAgents) to a backup and install the new
+                         one; the sign-ins stay, and restore brings it back
   --force                replace or remove files changed since ay-shipyard wrote them
   --purge                uninstall also removes config, credentials and data
   --use-sudo             allow sudo for a target outside your home that you cannot write
@@ -146,6 +149,7 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --no-telemetry         send no install statistics or error reports, on later
                          runs and from ay too (AY_TELEMETRY=0 or DO_NOT_TRACK=1
                          turn them off while they are set)
+  --verbose              with an older setup in the way, list every file
   -h, --help             this help
 EOF
 }
@@ -587,6 +591,8 @@ ASK_PERMISSIONS=0
 NEW_MGMT_KEY=0
 NO_SERVICE=0
 ADOPT=0
+REPLACE_OLD=0
+VERBOSE=0
 FORCE=0
 PURGE=0
 USE_SUDO=0
@@ -608,7 +614,7 @@ parse_args() {
 		-y) telemetry_flag yes ;;
 		esac
 		case "$1" in
-		install | uninstall | status | doctor)
+		install | uninstall | restore | status | doctor)
 			if [ "$saw_cmd" = 1 ]; then
 				printf 'error: more than one command\n' >&2
 				exit 2
@@ -647,6 +653,8 @@ parse_args() {
 		--new-management-key) NEW_MGMT_KEY=1 ;;
 		--no-service) NO_SERVICE=1 ;;
 		--adopt) ADOPT=1 ;;
+		--replace-old) REPLACE_OLD=1 ;;
+		--verbose) VERBOSE=1 ;;
 		--force) FORCE=1 ;;
 		--purge) PURGE=1 ;;
 		--use-sudo) USE_SUDO=1 ;;
@@ -694,6 +702,14 @@ parse_args() {
 	fi
 	if [ "$PURGE" = 1 ] && [ "$CMD" != uninstall ]; then
 		printf 'error: --purge only applies to uninstall\n' >&2
+		exit 2
+	fi
+	if [ "$REPLACE_OLD" = 1 ] && [ "$CMD" != install ]; then
+		printf 'error: --replace-old only applies to install\n' >&2
+		exit 2
+	fi
+	if [ "$REPLACE_OLD" = 1 ] && [ "$ADOPT" = 1 ]; then
+		printf 'error: --replace-old moves an older setup away and --adopt keeps using it; pass one of them\n' >&2
 		exit 2
 	fi
 	if [ -n "$LOGIN_PROVIDER" ]; then
@@ -801,19 +817,24 @@ on_exit() {
 	0 | 2 | 3) ;;
 	130)
 		unpend
-		if [ "$LOG_OPEN" = 1 ] && [ "$CMD" = install ] && [ "$STEP" != "done" ]; then
+		if [ "$OLD_ACTIVE" = 0 ] && [ "$LOG_OPEN" = 1 ] && [ "$CMD" = install ] && [ "$STEP" != "done" ]; then
 			printf 'Stopped. What was installed so far is listed in %s; "install.sh uninstall" removes it, and the install command goes on from there\n' "$INVENTORY" >&2
 		fi
 		;;
 	*)
 		printf 'error: stopped during step: %s\n' "${STEP/ aybar/ ay-bar}" >&2
 		log_line "stopped (exit $code)"
-		if [ "$LOG_OPEN" = 1 ] && [ "$CMD" = install ]; then
+		if [ "$LOG_OPEN" = 1 ] && [ "$CMD" = install ] && [ "$OLD_ACTIVE" = 0 ]; then
 			printf 'log: %s\n' "$LOG_FILE" >&2
 			printf 'what was installed so far is listed in %s; "install.sh uninstall" removes it\n' "$INVENTORY" >&2
 		fi
 		;;
 	esac
+	if [ "$OLD_ACTIVE" = 1 ]; then
+		old_failed
+	elif [ "$code" != 0 ] && [ "$REPLACING" = 1 ] && [ -d "$OLD_DIR" ]; then
+		printf 'Your older setup is in %s; to bring it back: curl -fsSL %s | bash -s -- restore\n' "$OLD_DIR" "$INSTALL_URL" >&2
+	fi
 	if [ -n "$CLEANUP_PATHS" ]; then
 		printf '%s' "$CLEANUP_PATHS" | while IFS= read -r p; do
 			[ -n "$p" ] && rm -rf "$p" 2>/dev/null
@@ -842,6 +863,7 @@ init_paths() {
 	STATE_FILE="$STATE_DIR/state"
 	BACKUP_DIR="$STATE_DIR/backups"
 	KEPT_FILE="$STATE_DIR/kept.tsv"
+	REPLACED_DIR="$STATE_DIR/replaced"
 	LOG_DIR="$HOME/Library/Logs/ay-shipyard"
 	LOG_FILE="$LOG_DIR/install.log"
 
@@ -1096,6 +1118,7 @@ telemetry_step() {
 	"logbook config") echo logbook-config ;;
 	PATH) echo path ;;
 	"remove leftovers") echo remove-leftovers ;;
+	"older setup" | restore) echo remove-leftovers ;;
 	"start "*) echo start-agent ;;
 	"stop "*) echo stop-agent ;;
 	"remove "*) echo remove-file ;;
@@ -1339,6 +1362,9 @@ the gateway does not answer on port
 the logbook writer socket path would be longer
 cannot remove
 cannot restore
+cannot move
+cannot stop
+restore needs confirmation
 cannot find the end of the ay-shipyard block
 --host needs a newer ay
 purge needs confirmation
@@ -1531,6 +1557,11 @@ ROLLBACK=""
 put_file() {
 	local src=$1 dst=$2 mode=$3 comp=$4 class=$5 extra=${6:--}
 	local new_sha cur_sha entry origin=created backup=- tmp prev
+	if old_gone "$dst"; then
+		dry "install $dst"
+		CHANGES=$((CHANGES + 1))
+		return 0
+	fi
 	new_sha=$(any_sha "$src")
 	if [ -e "$dst" ] || [ -L "$dst" ]; then
 		cur_sha=$(any_sha "$dst")
@@ -1681,6 +1712,7 @@ plist_arg_after() {
 # check_target PATH WHAT: a file ay-shipyard would write
 check_target() {
 	local p=$1 what=$2 rec cur
+	old_moves "$p" && return 0
 	if [ -e "$p" ] || [ -L "$p" ]; then
 		if rec=$(inv_field "$p" 3); then
 			cur=$(any_sha "$p")
@@ -1701,6 +1733,9 @@ check_target() {
 
 check_config_target() {
 	local p=$1 what=$2
+	old_moves "$p" && return 0
+	# the logbook's settings name its receiver, so they are used as with --adopt
+	[ "$REPLACING" = 1 ] && [ "$p" = "$LB_CONFIG" ] && return 0
 	if [ -e "$p" ] && ! inv_get "$p" >/dev/null && ! our_header "$p" && [ "$ADOPT" != 1 ]; then
 		add_conflict "$p exists and was not written by ay-shipyard ($what); --adopt keeps it as is and uses it"
 	fi
@@ -1713,6 +1748,7 @@ check_agent_target() {
 	local label=$1 plist="$AGENTS_DIR/$1.plist" cfg
 	[ "$NO_SERVICE" = 1 ] && return 0
 	check_target "$plist" "LaunchAgent $label"
+	[ "$REPLACING" = 1 ] && grep -q "^$label	" <<<"$OLD_AGENTS" && return 0
 	if agent_loaded "$label" && ! inv_get "$plist" >/dev/null && [ ! -e "$plist" ]; then
 		add_conflict "launchd job $label is loaded but not from $plist; ay-shipyard will not replace it, even with --adopt"
 	fi
@@ -1729,6 +1765,7 @@ check_homebrew() {
 	local f
 	for f in "$AGENTS_DIR"/homebrew.mxcl.*.plist; do
 		[ -f "$f" ] || continue
+		if [ "$REPLACING" = 1 ] && { in_lines "$OLD_OTHERS" "$f" || in_lines "$OLD_BREW" "$(basename "$f" .plist | sed 's/^homebrew\.mxcl\.//')"; }; then continue; fi
 		if grep -q -e 'ay-gateway' -e 'cliproxyapi' -e 'cli-proxy-api' "$f" 2>/dev/null; then
 			add_conflict "Homebrew service $(basename "$f" .plist | sed 's/^homebrew\.mxcl\.//') runs a gateway; stop it with 'brew services stop <name>' first"
 		fi
@@ -1736,8 +1773,12 @@ check_homebrew() {
 }
 
 check_port() {
-	local out
+	local out pid mine=1
 	[ "$NO_SERVICE" = 1 ] && return 0
+	if [ "$REPLACING" = 1 ] && [ -n "$OLD_PIDS" ]; then
+		for pid in $(port_pids); do in_lines "$OLD_PIDS" "$pid" || mine=0; done
+		[ "$mine" = 0 ] || return 0
+	fi
 	# our own running gateway on the same port is not a conflict
 	if [ "$PORT" = "$(state_get port)" ] && inv_get "$AGENTS_DIR/$GW_LABEL.plist" >/dev/null && agent_loaded "$GW_LABEL"; then
 		return 0
@@ -1761,7 +1802,7 @@ check_plugin_dir() {
 	for f in "$PLUGINS_DIR/$id"*.dylib "$PLUGINS_DIR"/darwin/*/"$id"*.dylib; do
 		[ -e "$f" ] || continue
 		[ "$f" = "$PLUGIN_ARCH_DIR/$id.dylib" ] && continue
-		if ! inv_get "$f" >/dev/null; then
+		if ! inv_get "$f" >/dev/null && ! old_moves "$f"; then
 			add_conflict "$f is another copy of plugin $id; the gateway would pick between them and delete the other. Remove it first"
 		fi
 	done
@@ -2149,8 +2190,8 @@ aybar_dest() {
 			else
 				notice "$old, the old name of ay-bar, changed since it was installed; it stays (--force removes it)"
 			fi
-		elif [ -e "$old" ]; then
-			notice "$old was not installed by ay-shipyard and stays as it is; ay-bar.app is the same app under its new name and uses the same settings, so run one of them"
+		elif [ -e "$old" ] && ! old_moves "$old"; then
+			notice "$old was not installed by ay-shipyard and stays as it is; run it or ay-bar.app, not both"
 		fi
 	done
 	if [ -z "$dest" ] && [ -w "$APPS_DIR" ]; then
@@ -2206,10 +2247,15 @@ plan_aybar() {
 		fi
 		return 0
 	fi
+	if [ "$ADOPT" = 0 ] && [ -e "$AYBAR_DEST" ] && ! inv_get "$AYBAR_DEST" >/dev/null && ! old_moves "$AYBAR_DEST"; then
+		notice "$AYBAR_DEST was not installed by ay-shipyard and stays as it is (--replace-old replaces it)"
+		SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
+		return 0
+	fi
 	check_target "$AYBAR_DEST" "ay-bar.app"
 }
 
-plan_install() {
+plan_components() {
 	local c
 	PREFLIGHT_ERRORS=""
 	CONFLICTS=""
@@ -2224,6 +2270,12 @@ plan_install() {
 		esac
 	done
 	check_installed_plugins
+}
+
+plan_install() {
+	local c
+	old_decide
+	plan_components
 	if is_external "$HOME"; then
 		warn "HOME is on an external volume; LaunchAgents may be denied access to it at login"
 	elif is_external "$BIN_DIR"; then
@@ -2599,7 +2651,7 @@ mgmt_key_from_file() {
 
 mgmt_identity() {
 	MGMT_VALUE="" MGMT_NEW=0 MGMT_RESET=0
-	if [ -f "$GW_CONFIG" ]; then
+	if [ -f "$GW_CONFIG" ] && ! old_gone "$GW_CONFIG"; then
 		MGMT_VALUE=$(yaml_key_value "$GW_CONFIG" secret-key)
 	fi
 	if [ -n "$MGMT_VALUE" ]; then
@@ -2616,8 +2668,8 @@ mgmt_identity() {
 		return 0
 	fi
 	# a config of ours with no key yet gets one; any other config is left as it is
-	gw_config_ours_unedited || return 0
-	if [ -e "$MGMT_KEY_FILE" ]; then
+	gw_config_ours_unedited || old_gone "$GW_CONFIG" || return 0
+	if [ -e "$MGMT_KEY_FILE" ] && ! old_gone "$MGMT_KEY_FILE"; then
 		# a file left by an earlier run: its key goes into the config, the file stays
 		MGMT_VALUE=$(mgmt_key_from_file) || { MGMT_VALUE=""; return 0; }
 	elif [ "$DRY_RUN" = 1 ]; then
@@ -2631,7 +2683,7 @@ mgmt_identity() {
 gateway_identity() {
 	# keep the client key and server id of a config we wrote before
 	local src=""
-	if [ -f "$GW_CONFIG" ]; then
+	if [ -f "$GW_CONFIG" ] && ! old_gone "$GW_CONFIG"; then
 		src=$GW_CONFIG
 	fi
 	if [ -n "$src" ]; then
@@ -2731,7 +2783,7 @@ ay_config_is_ours() {
 
 ay_permissions() {
 	local have
-	if [ ! -e "$AY_CONFIG" ]; then
+	if [ ! -e "$AY_CONFIG" ] || old_gone "$AY_CONFIG"; then
 		PERMS_NEW=1
 		SKIP_PERMS=true
 		[ "$ASK_PERMISSIONS" = 0 ] || SKIP_PERMS=false
@@ -2852,7 +2904,8 @@ known_ay_render() {
 # ay before 0.11.1 hides the plain names Claude Code asks for
 ALIASES_DONE=0
 refresh_aliases() {
-	[ "$ALIASES_DONE" = 0 ] && [ -x "$BIN_DIR/ay" ] && has_logins || return 0
+	# not while a failure still gives the sign-ins back to the older gateway
+	[ "$ALIASES_DONE" = 0 ] && [ "$OLD_ACTIVE" = 0 ] && [ -x "$BIN_DIR/ay" ] && has_logins || return 0
 	if [ "$DRY_RUN" = 1 ]; then
 		dry "run $BIN_DIR/ay fix-aliases"
 		return 0
@@ -2958,6 +3011,771 @@ EOF
 </dict>
 </plist>
 EOF
+}
+
+# --- an older setup ---------------------------------------------------------
+# An AyStack this installer did not make: a hand-made or older gateway, ay, their
+# configs and LaunchAgents. --replace-old, or a yes to the question on a terminal,
+# moves it to replaced/<date> and installs the new one. record.tsv there lists each
+# step, written before the step, so a failed run and the restore command read the
+# same list:
+#   move PATH BACKUP | agent LABEL PLIST LOADED | brew NAME | proc EXE CONFIG CWD
+#   port N | app PATH | auth ORIGINAL COPY SHA256
+
+INSTALL_URL=https://ay.sergentanguc.com/download
+REPLACED_DIR=""
+# REPLACING: this run replaces it. OLD_DIR: its backup. OLD_ACTIVE: the new
+# gateway has not answered yet, so a failure puts everything back
+REPLACING=0
+OLD_DIR=""
+OLD_ACTIVE=0
+# newline lists: paths to move, label<TAB>plist of agents, Homebrew services,
+# pid<TAB>exe<TAB>config<TAB>cwd of processes no agent runs
+OLD_MOVES=""
+OLD_AGENTS=""
+OLD_BREW=""
+OLD_PROCS=""
+# pids on our port that belong to it, and the plists of gateways left alone
+OLD_PIDS=""
+OLD_OTHERS=""
+OLD_AUTH=""
+OLD_NEW_AUTH=""
+
+in_lines() {
+	case "
+$1" in *"
+$2
+"*) return 0 ;; esac
+	return 1
+}
+
+# a file, a folder or a link, even one that leads nowhere
+there() {
+	[ -e "$1" ] || [ -L "$1" ]
+}
+
+# a run without changes shows what happens as if PATH had moved already
+old_gone() {
+	[ "$DRY_RUN" = 1 ] && old_moves "$1"
+}
+
+# a path for messages; the names of sign-in files are account emails
+old_name() {
+	case "$1" in "$AUTH_DIR"/*) printf 'a sign-in in %s' "$(short_path "$AUTH_DIR")" ;; *) printf '%s' "$1" ;; esac
+}
+
+count_lines() {
+	printf '%s' "$1" | awk 'END { print NR }'
+}
+
+old_any() {
+	[ -n "$OLD_MOVES$OLD_AGENTS$OLD_BREW$OLD_PROCS" ]
+}
+
+# old_moves PATH: this run moves PATH out of the way
+old_moves() {
+	[ "$REPLACING" = 1 ] && in_lines "$OLD_MOVES" "$1"
+}
+
+is_gateway_program() {
+	case "${1##*/}" in ay-gateway | tosun-gateway | cliproxyapi | cli-proxy-api | CLIProxyAPI) return 0 ;; esac
+	return 1
+}
+
+# old_yaml FILE SECTION KEY: KEY at the top level or under SECTION
+old_yaml() {
+	[ -f "$1" ] && [ -r "$1" ] || return 0
+	awk -v s="$2" -v k="$3" '
+		/^[^ \t#]/ { sec = $0; sub(/:.*/, "", sec) }
+		{ line = $0; top = (line !~ /^[ \t]/); sub(/^[ \t]+/, "", line) }
+		index(line, k ":") == 1 && (top || sec == s) {
+			v = substr(line, length(k) + 2); sub(/^[ \t]+/, "", v); sub(/[ \t]+#.*$/, "", v)
+			gsub(/^["'"'"']|["'"'"']$/, "", v); print v; exit
+		}' "$1"
+}
+
+# entries right below SECTION: in FILE
+old_yaml_count() {
+	[ -f "$1" ] && [ -r "$1" ] || { echo 0; return 0; }
+	awk -v s="$2" '
+		/^[^ \t#]/ { on = (index($0, s ":") == 1); ind = -1; next }
+		on && /^[ \t]+[^ \t#-]/ {
+			i = match($0, /[^ \t]/)
+			if (ind < 0) ind = i
+			if (i == ind) n++
+		}
+		END { print n + 0 }' "$1"
+}
+
+plist_program() {
+	plutil -extract ProgramArguments.0 raw -o - "$1" 2>/dev/null || plutil -extract Program raw -o - "$1" 2>/dev/null || true
+}
+
+# launchd_field LABEL NAME: a "name = value" line of launchctl print
+launchd_field() {
+	launchctl print "gui/$UID_NUM/$1" </dev/null 2>/dev/null | awk -v k="$2" '{ sub(/^[ \t]+/, "") } index($0, k " = ") == 1 { print substr($0, length(k) + 4); exit }' || true
+}
+
+port_pids() {
+	lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | awk '$2 ~ /^[0-9]+$/ { print $2 }' | sort -u || true
+}
+
+port_busy() {
+	[ -n "$(port_pids)" ] || (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null
+}
+
+# the config the job in PLIST runs PROGRAM with
+old_agent_config() {
+	local plist=$1 prog=$2 cfg wd
+	cfg=$(plist_arg_after "$plist" -config || plist_arg_after "$plist" --config || true)
+	if [ -z "$cfg" ]; then
+		case "$prog" in
+		*/opt/*/bin/*) cfg="${prog%%/opt/*}/etc/${prog##*/}.conf" ;;
+		esac
+		if [ ! -f "$cfg" ]; then
+			wd=$(plutil -extract WorkingDirectory raw -o - "$plist" 2>/dev/null || true)
+			cfg="${wd:-$HOME}/config.yaml"
+		fi
+	fi
+	printf '%s' "${cfg/#\~/$HOME}"
+}
+
+old_add_move() {
+	local p=$1
+	there "$p" || return 0
+	inv_get "$p" >/dev/null && return 0
+	case "$p" in *$'\t'* | *$'\n'*) return 0 ;; esac
+	[ -w "$(dirname "$p")" ] || return 0
+	in_lines "$OLD_MOVES" "$p" || OLD_MOVES="${OLD_MOVES}$p
+"
+}
+
+# a config of theirs: the file or link itself, or the link when its folder is one.
+# Inside a folder that leads elsewhere further up, it stays and is refused
+old_add_config() {
+	local p=$1 dir
+	dir=$(dirname "$p")
+	there "$p" || return 0
+	inv_get "$p" >/dev/null && return 0
+	if our_header "$p" && [ -f "$KEPT_FILE" ] && [ -n "$(awk -F'\t' -v p="$p" '$2 == p' "$KEPT_FILE")" ]; then return 0; fi
+	if [ -L "$dir" ]; then
+		old_add_move "$dir"
+		in_lines "$OLD_MOVES" "$dir" && OLD_MOVES="${OLD_MOVES}$p
+"
+	elif [ "$(physical_path "$dir")" = "$(physical_path "$HOME")${dir#"$HOME"}" ]; then
+		old_add_move "$p"
+	fi
+	return 0
+}
+
+old_scan() {
+	local plist prog label cfg port pid pids name exe uid args cwd id f t gwcfg="" ours=0
+	OLD_MOVES="" OLD_AGENTS="" OLD_BREW="" OLD_PROCS="" OLD_PIDS="" OLD_OTHERS="" OLD_AUTH=""
+	if contains_word "$COMPONENTS" gateway; then
+		if [ "$PORT" = "$(state_get port)" ] && inv_get "$AGENTS_DIR/$GW_LABEL.plist" >/dev/null && agent_loaded "$GW_LABEL"; then ours=1; fi
+		pids=""
+		[ "$ours" = 1 ] || pids="$(port_pids)
+"
+		for plist in "$AGENTS_DIR"/*.plist; do
+			[ -f "$plist" ] || continue
+			inv_get "$plist" >/dev/null && continue
+			prog=$(plist_program "$plist")
+			is_gateway_program "$prog" || continue
+			label=$(plutil -extract Label raw -o - "$plist" 2>/dev/null || true)
+			[ -n "$label" ] || continue
+			cfg=$(old_agent_config "$plist" "${prog/#\~/$HOME}")
+			port=$(old_yaml "$cfg" server port)
+			pid=$(launchd_field "$label" pid)
+			if [ "$plist" != "$AGENTS_DIR/$GW_LABEL.plist" ] && [ "$label" != "$GW_LABEL" ] && [ "$port" != "$PORT" ] &&
+				! { [ -n "$pid" ] && in_lines "$pids" "$pid"; }; then
+				OLD_OTHERS="${OLD_OTHERS}$plist
+"
+				continue
+			fi
+			[ "$ours" = 0 ] || [ "$port" != "$PORT" ] || continue
+			case "$label" in
+			homebrew.mxcl.*)
+				[ -n "$(find_brew)" ] || continue
+				OLD_BREW="${OLD_BREW}${label#homebrew.mxcl.}
+"
+				;;
+			*)
+				OLD_AGENTS="${OLD_AGENTS}$label	$plist
+"
+				old_add_move "$plist"
+				;;
+			esac
+			[ -z "$pid" ] || OLD_PIDS="${OLD_PIDS}$pid
+"
+			[ -n "$gwcfg" ] || gwcfg=$cfg
+		done
+		plist="$AGENTS_DIR/$GW_LABEL.plist"
+		if [ ! -e "$plist" ] && agent_loaded "$GW_LABEL"; then
+			plist=$(launchd_field "$GW_LABEL" path)
+			if [ -f "$plist" ] && ! in_lines "$OLD_AGENTS" "$GW_LABEL	$plist" && is_gateway_program "$(plist_program "$plist")"; then
+				OLD_AGENTS="${OLD_AGENTS}$GW_LABEL	$plist
+"
+				pid=$(launchd_field "$GW_LABEL" pid)
+				[ -z "$pid" ] || OLD_PIDS="${OLD_PIDS}$pid
+"
+				[ -n "$gwcfg" ] || gwcfg=$(old_agent_config "$plist" "$(plist_program "$plist")")
+			fi
+		fi
+		for pid in $pids; do
+			in_lines "$OLD_PIDS" "$pid" && continue
+			read -r uid exe <<<"$(ps -ww -o uid=,comm= -p "$pid" 2>/dev/null || true)" || true
+			[ "${uid:-}" = "$UID_NUM" ] || continue
+			is_gateway_program "${exe:-}" || continue
+			# never shown: an argument can hold a password
+			args=$(ps -ww -o args= -p "$pid" 2>/dev/null || true)
+			cfg=$(printf '%s\n' "$args" | sed -n 's/^.* --*config[ =]\(.*\)$/\1/p' | sed 's/ -.*//')
+			cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n\//\//p' | head -n 1 || true)
+			case "$exe" in /*) ;; *) exe="${cwd:-$HOME}/$exe" ;; esac
+			case "$cfg" in '') cfg="${cwd:-$HOME}/config.yaml" ;; /*) ;; *) cfg="${cwd:-$HOME}/$cfg" ;; esac
+			OLD_PROCS="${OLD_PROCS}$pid	$exe	$cfg	${cwd:-$HOME}
+"
+			OLD_PIDS="${OLD_PIDS}$pid
+"
+			[ -n "$gwcfg" ] || gwcfg=$cfg
+		done
+		old_add_move "$BIN_DIR/ay-gateway"
+		for name in tosun-gateway cliproxyapi cli-proxy-api; do
+			t=0
+			while IFS= read -r plist; do
+				[ -z "$plist" ] || [ "$(plist_program "$plist")" != "$BIN_DIR/$name" ] || t=1
+			done <<<"$OLD_OTHERS"
+			[ "$t" = 1 ] || old_add_move "$BIN_DIR/$name"
+		done
+		old_add_config "$GW_CONFIG"
+		if [ -z "$gwcfg" ] && in_lines "$OLD_MOVES" "$GW_CONFIG"; then gwcfg=$GW_CONFIG; fi
+		if [ -n "$gwcfg" ]; then
+			OLD_AUTH=$(old_yaml "$gwcfg" oauth auth-dir)
+			OLD_AUTH=${OLD_AUTH/#\~/$HOME}
+			OLD_AUTH=${OLD_AUTH/#\$HOME/$HOME}
+			OLD_AUTH=${OLD_AUTH/#\$\{HOME\}/$HOME}
+			case "$OLD_AUTH" in
+			'') OLD_AUTH=$AUTH_DIR; [ -d "$AUTH_DIR" ] || OLD_AUTH="$HOME/.cli-proxy-api" ;;
+			/*) ;;
+			*) OLD_AUTH="$(dirname "$gwcfg")/$OLD_AUTH" ;;
+			esac
+			OLD_AUTH=${OLD_AUTH%/}
+		fi
+	fi
+	# a gateway that stays may still need the plugins the new install has no use for
+	for id in account-scope archive; do
+		case $id in account-scope) name=bulkhead ;; *) name=logbook ;; esac
+		contains_word "$COMPONENTS" "$name" || { contains_word "$COMPONENTS" gateway && [ -z "$OLD_OTHERS" ]; } || continue
+		for f in "$PLUGINS_DIR/$id"*.dylib "$PLUGINS_DIR"/darwin/*/"$id"*.dylib; do old_add_move "$f"; done
+	done
+	if contains_word "$COMPONENTS" logbook; then
+		for name in archive-write archive-send archive-usage; do old_add_move "$BIN_DIR/$name"; done
+		for label in "$LB_WRITER_LABEL" "$LB_SENDER_LABEL"; do
+			plist="$AGENTS_DIR/$label.plist"
+			[ -f "$plist" ] || continue
+			inv_get "$plist" >/dev/null && continue
+			case "$(plist_program "$plist")" in */archive-write | */archive-send) ;; *) continue ;; esac
+			OLD_AGENTS="${OLD_AGENTS}$label	$plist
+"
+			old_add_move "$plist"
+		done
+	fi
+	if contains_word "$COMPONENTS" ay; then
+		if ! inv_get "$BIN_DIR/ay" >/dev/null; then
+			old_add_move "$BIN_DIR/ay"
+			# commands an ay made: links to an ay or a tosun, never a script or another program
+			for f in "$BIN_DIR"/ay-* "$BIN_DIR"/tosun-*; do
+				[ -L "$f" ] || continue
+				t=$(readlink "$f")
+				case "${t##*/}" in ay | tosun) old_add_move "$f" ;; esac
+			done
+			old_add_move "$BIN_DIR/tosun"
+		fi
+		old_add_config "$AY_CONFIG"
+		if in_lines "$OLD_MOVES" "$AY_CONFIG" && ! in_lines "$OLD_MOVES" "$AY_CONFIG_DIR"; then old_add_move "$MGMT_KEY_FILE"; fi
+	fi
+	if contains_word "$COMPONENTS" aybar; then
+		for f in "$APPS_DIR" "$USER_APPS_DIR"; do
+			for name in AyBar.app ay-bar.app; do [ ! -d "$f/$name" ] || old_add_move "$f/$name"; done
+		done
+		if contains_word "$COMPONENTS" gateway; then old_add_move "$AYBAR_GW_JSON"; fi
+	fi
+}
+
+find_brew() {
+	command -v brew 2>/dev/null && return 0
+	local b
+	for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+		if [ -x "$b" ]; then echo "$b"; return 0; fi
+	done
+	return 0
+}
+
+# the sign-in files of the older gateway, one per line
+old_signins() {
+	local f
+	[ -n "$OLD_AUTH" ] && [ -d "$OLD_AUTH" ] || return 0
+	find "$OLD_AUTH/" -maxdepth 3 -name '*.json' 2>/dev/null | sed 's|//*|/|g' | while IFS= read -r f; do
+		if [ -f "$f" ] && [ -r "$f" ] && [ -n "$(signin_type "$f")" ]; then printf '%s\n' "$f"; fi
+	done
+}
+
+# the provider in a sign-in file, as a fixed word
+signin_type() {
+	case "$(plutil -extract type raw -o - "$1" 2>/dev/null || true)" in
+	'') ;;
+	claude) echo claude ;;
+	codex) echo codex ;;
+	copilot | github-copilot) echo copilot ;;
+	gemini* | antigravity) echo gemini ;;
+	*) echo other ;;
+	esac
+}
+
+# "2 claude, 1 codex": counts only, the file names are account emails
+old_signins_text() {
+	old_signins | while IFS= read -r f; do signin_type "$f"; done | sort | uniq -c | awk '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $1, $2 }'
+}
+
+plural() {
+	if [ "$1" = 1 ]; then printf '%s %s' "$1" "$2"; else printf '%s %ss' "$1" "$2"; fi
+}
+
+# what is there, on one line
+old_summary() {
+	local n out="" p programs=0 configs=0
+	n=$(($(count_lines "$OLD_AGENTS") + $(count_lines "$OLD_BREW") + $(count_lines "$OLD_PROCS")))
+	[ "$n" = 0 ] || out="a gateway on port $PORT"
+	while IFS= read -r p; do
+		case "$p" in
+		*.yaml) configs=$((configs + 1)) ;;
+		*.app | "$BIN_DIR/ay" | "$BIN_DIR/tosun" | "$BIN_DIR"/*gateway | "$BIN_DIR"/cli*) programs=$((programs + 1)) ;;
+		esac
+	done <<<"$OLD_MOVES"
+	[ "$programs" = 0 ] || out="${out:+$out, }$(plural "$programs" program)"
+	[ "$configs" = 0 ] || out="${out:+$out, }$(plural "$configs" "config file")"
+	n=$(old_signins | awk 'END { print NR }')
+	[ "$n" = 0 ] || out="${out:+$out, }$(plural "$n" sign-in)"
+	printf '%s' "${out:-$(plural "$(count_lines "$OLD_MOVES")" file)}"
+}
+
+# what somebody set up by hand and a new default config does not have; counts only
+old_by_hand() {
+	local n g p
+	n=$(count_lines "$OLD_OTHERS")
+	if [ "$n" != 0 ]; then
+		printf 'There is also %s on another port. It keeps running and nothing of it is moved' "$(plural "$n" "more gateway")"
+		if in_lines "$OLD_MOVES" "$BIN_DIR/ay-gateway" && [ -n "$(printf '%s' "$OLD_OTHERS" | while IFS= read -r p; do if [ "$(plist_program "$p")" = "$BIN_DIR/ay-gateway" ]; then echo 1; fi; done)" ]; then
+			printf ', but after its next restart it runs the new ay-gateway'
+		fi
+		printf '.\n'
+	fi
+	if in_lines "$OLD_MOVES" "$AY_CONFIG"; then
+		g=$(old_yaml_count "$AY_CONFIG" gateways)
+		p=$(old_yaml_count "$AY_CONFIG" profiles)
+		if [ "$g" -gt 1 ] || [ "$p" -gt 1 ]; then
+			printf 'Its ay config has %s and %s. The new one starts with the defaults, so what you wrote there you would have to add again.\n' "$(plural "$g" gateway)" "$(plural "$p" profile)"
+		fi
+	fi
+}
+
+# every single thing, for --replace-old, --dry-run and --verbose
+old_list() {
+	local a b c d
+	while IFS=$'\t' read -r a b; do [ -z "$a" ] || printf '  stop LaunchAgent %s\n' "$a"; done <<<"$OLD_AGENTS"
+	while IFS= read -r a; do [ -z "$a" ] || printf '  stop Homebrew service %s\n' "$a"; done <<<"$OLD_BREW"
+	while IFS=$'\t' read -r a b c d; do [ -z "$a" ] || printf '  stop %s (process %s)\n' "$(short_path "$b")" "$a"; done <<<"$OLD_PROCS"
+	while IFS= read -r a; do
+		there "$a" || continue
+		in_lines "$OLD_MOVES" "$(dirname "$a")" && continue
+		if [ -L "$a" ]; then printf '  move the link %s\n' "$(short_path "$a")"; else printf '  move %s\n' "$(short_path "$a")"; fi
+	done <<<"$OLD_MOVES"
+	a=$(old_signins_text)
+	if [ -n "$a" ]; then
+		if old_auth_is_ours; then printf '  keep the sign-ins where they are (%s)\n' "$a"; else printf '  copy the sign-ins (%s)\n' "$a"; fi
+	fi
+}
+
+old_auth_is_ours() {
+	[ "$(physical_path "$OLD_AUTH")" = "$(physical_path "$AUTH_DIR")" ]
+}
+
+# what the plan would refuse, without its notices and its effects
+probe_conflicts() {
+	(
+		LOG_BUF=""
+		REPLACING=$1
+		plan_components >/dev/null 2>&1
+		printf '%s%s' "$CONFLICTS" "$PREFLIGHT_ERRORS"
+	)
+}
+
+# before the plan: replace the older setup, ask, or say how
+old_decide() {
+	local found conflicts hand
+	[ "$ADOPT" = 0 ] || return 0
+	old_scan
+	old_any || return 0
+	if [ "$REPLACE_OLD" = 1 ]; then
+		REPLACING=1
+		# what stands in the way is said by the plan, before anything here
+		[ -z "$(probe_conflicts 1)" ] || return 0
+		tell "An older AyStack that this installer did not make is on this Mac. It goes to a backup:"
+		old_list
+		old_by_hand
+		return 0
+	fi
+	conflicts=$(probe_conflicts 0)
+	[ -n "$conflicts" ] || return 0
+	REPLACING=1
+	[ -z "$(probe_conflicts 1)" ] || return 0
+	found="An older AyStack that this installer did not make is on this Mac: $(old_summary)."
+	hand=$(old_by_hand)
+	if [ "$YES" = 0 ] && [ "$DRY_RUN" = 0 ] && can_prompt; then
+		tell "$found"
+		[ -z "$hand" ] || tell "$hand"
+		[ "$VERBOSE" = 0 ] || old_list
+		if ask_tty "Move it to a backup and install the new one? Your sign-ins stay." n; then return 0; fi
+		tell "Nothing was changed."
+	else
+		{
+			printf 'error: %s Nothing was changed.\n' "$found"
+			[ -z "$hand" ] || printf '%s\n' "$hand"
+			printf 'To move it to a backup and install the new one (your sign-ins stay):\n  curl -fsSL %s | bash -s -- --replace-old\n' "$INSTALL_URL"
+			[ "$VERBOSE" = 0 ] || printf 'In the way:\n%s\n' "$conflicts"
+		} >&2
+	fi
+	LAST_ERROR="existing files ay-shipyard will not touch:
+$conflicts"
+	exit 3
+}
+
+old_record() {
+	local IFS=$'\t'
+	printf '%s\n' "$*" >>"$OLD_DIR/record.tsv" || die "cannot write $OLD_DIR/record.tsv"
+}
+
+old_backup_path() {
+	if under_home "$1"; then printf '%s/files/home/%s' "$OLD_DIR" "${1#"$HOME"/}"; else printf '%s/files/root%s' "$OLD_DIR" "$1"; fi
+}
+
+wait_port_free() {
+	local n=0
+	while port_busy; do
+		[ "$n" -lt 40 ] || return 1
+		sleep 0.25
+		n=$((n + 1))
+	done
+}
+
+# stops the older setup and moves it away. From here to old_commit a failure puts
+# everything back (on_exit)
+old_move() {
+	local a b c d p to pid n
+	[ "$REPLACING" = 1 ] || return 0
+	step "older setup"
+	pend "older setup" "moving to a backup..."
+	OLD_DIR="$REPLACED_DIR/$(date '+%Y-%m-%d-%H%M%S')"
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "move the older setup to $OLD_DIR"
+		return 0
+	fi
+	cp "$INVENTORY" "$TMP_ROOT/inventory.base" || die "cannot copy $INVENTORY"
+	(umask 077 && mkdir -p "$REPLACED_DIR" && mkdir "$OLD_DIR" && : >"$OLD_DIR/record.tsv" && echo moving >"$OLD_DIR/state") || die "cannot create $OLD_DIR"
+	OLD_ACTIVE=1
+	old_record port "$PORT"
+	while IFS=$'\t' read -r a b; do
+		[ -n "$a" ] || continue
+		n=0
+		if agent_loaded "$a"; then n=1; fi
+		old_record agent "$a" "$b" "$n"
+		launchctl_bootout "$a"
+		! agent_loaded "$a" || die "cannot stop $a"
+	done <<<"$OLD_AGENTS"
+	while IFS= read -r a; do
+		[ -n "$a" ] || continue
+		old_record brew "$a"
+		log_line "brew services stop $a"
+		"$(find_brew)" services stop "$a" </dev/null >>"$LOG_FILE" 2>&1 || die "cannot stop the Homebrew service $a"
+	done <<<"$OLD_BREW"
+	while IFS=$'\t' read -r pid b c d; do
+		[ -n "$pid" ] || continue
+		# the same process as in the plan, not a new one under its number
+		read -r a p <<<"$(ps -ww -o uid=,comm= -p "$pid" 2>/dev/null || true)" || true
+		[ "${a:-}" = "$UID_NUM" ] && [ "${p##*/}" = "${b##*/}" ] || continue
+		old_record proc "$b" "$c" "$d"
+		log_line "stop process $pid"
+		kill "$pid" 2>/dev/null || true
+	done <<<"$OLD_PROCS"
+	if [ -n "$OLD_PIDS" ]; then
+		wait_port_free || die "cannot stop the older gateway: something still answers on port $PORT"
+	fi
+	while IFS= read -r p; do
+		there "$p" || continue
+		case "$p" in *.app)
+			if [ -n "$(app_pids "$p")" ]; then
+				old_record app "$p"
+				quit_app "$p"
+			fi
+			;;
+		esac
+		to=$(old_backup_path "$p")
+		(umask 077 && mkdir -p "$(dirname "$to")") || die "cannot create $(dirname "$to")"
+		old_record move "$p" "$to"
+		if ! mv "$p" "$to" 2>>"$LOG_FILE"; then
+			case "$p" in */AyBar.app)
+				# macOS can keep a terminal from moving an app; the new one has another name
+				notice "$p could not be moved and stays; run it or ay-bar.app, not both"
+				continue
+				;;
+			esac
+			die "cannot move $p to $OLD_DIR"
+		fi
+		CHANGES=$((CHANGES + 1))
+		log_line "moved $p"
+	done <<<"$OLD_MOVES"
+	old_copy_signins
+}
+
+old_copy_signins() {
+	local f to
+	[ -n "$OLD_AUTH" ] && [ -d "$OLD_AUTH" ] && ! old_auth_is_ours || return 0
+	old_signins >"$TMP_ROOT/signins"
+	[ -s "$TMP_ROOT/signins" ] || return 0
+	ensure_dir "$AUTH_DIR" 700 gateway auth
+	while IFS= read -r f; do
+		to="$AUTH_DIR/${f#"$OLD_AUTH"/}"
+		if [ -e "$to" ] || [ -L "$to" ]; then
+			# the newer of the two is the one that still works
+			[ "$f" -nt "$to" ] || continue
+			old_record move "$to" "$(old_backup_path "$to")"
+			if ! (umask 077 && mkdir -p "$(dirname "$(old_backup_path "$to")")" && mv "$to" "$(old_backup_path "$to")"); then die "cannot move a sign-in to $OLD_DIR"; fi
+		fi
+		old_record auth "$f" "$to" "$(sha256_of "$f")"
+		(umask 077 && mkdir -p "$(dirname "$to")" && cat "$f" >"$to") || die "cannot copy the sign-ins to $AUTH_DIR"
+		chmod 600 "$to"
+	done <"$TMP_ROOT/signins"
+	log_line "copied $(awk 'END { print NR }' "$TMP_ROOT/signins") sign-in(s)"
+}
+
+# the new gateway answers: from now on only restore brings the older setup back
+old_commit() {
+	[ "$OLD_ACTIVE" = 1 ] || return 0
+	OLD_ACTIVE=0
+	echo "done" >"$OLD_DIR/state"
+}
+
+old_done() {
+	local n
+	[ "$REPLACING" = 1 ] && [ "$DRY_RUN" = 0 ] || return 0
+	item "done" "older setup" "moved to a backup"
+	notice "Your older setup is in $(short_path "$OLD_DIR"). To bring it back: curl -fsSL $INSTALL_URL | bash -s -- restore"
+	n=$(old_signins_text)
+	if [ -n "$n" ] && ay_present; then
+		notice "Your sign-ins were kept ($n). ay has no command for them yet: run ay login once for each account"
+	fi
+}
+
+# takes away what this run installed so far, by the inventory; the logs stay
+# shellcheck disable=SC2329 # runs from the EXIT trap
+old_undo_install() {
+	local kind path sha origin backup comp class extra base="$TMP_ROOT/inventory.base" new="$TMP_ROOT/inventory.new" left="$TMP_ROOT/inventory.left"
+	[ -f "$INVENTORY" ] && [ -f "$base" ] || return 0
+	awk -F'\t' 'NR == FNR { had[$2] = 1; next } !($2 in had) { l[++n] = $0 } END { while (n) print l[n--] }' "$base" "$INVENTORY" >"$new"
+	while IFS=$'\t' read -r kind path sha origin backup comp class extra; do
+		[ "$class" != agent ] || launchctl_bootout "${extra%%:*}"
+	done <"$new"
+	while IFS=$'\t' read -r kind path sha origin backup comp class extra; do
+		[ "$kind" = dir ] || safe_rm_rf "$path"
+	done <"$new"
+	printf '%s' "$ROLLBACK" | while IFS='|' read -r path backup; do
+		[ -n "$path" ] && [ "$backup" != - ] || continue
+		rm -rf "$path"
+		cp -Rp "$backup" "$path"
+	done
+	: >"$left"
+	awk -F'\t' '$1 == "dir" { print length($2) "\t" $0 }' "$new" "$TMP_ROOT/inventory.base" | sort -rn | cut -f2- >"$TMP_ROOT/dirs.undo"
+	while IFS=$'\t' read -r kind path sha origin backup comp class extra; do
+		if grep -qF "	$path	" "$new"; then
+			case "$class" in
+			state | log | parent) ;;
+			auth) OLD_NEW_AUTH=$path ;; # after the copies in it went back
+			*) safe_rm_rf "$path" ;;
+			esac
+			rmdir "$path" 2>/dev/null
+		fi
+		[ ! -d "$path" ] || printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$path" "$sha" "$origin" "$backup" "$comp" "$class" "$extra" >>"$left"
+	done <"$TMP_ROOT/dirs.undo"
+	{
+		[ ! -f "$TMP_ROOT/inventory.before" ] || cat "$TMP_ROOT/inventory.before"
+		cat "$TMP_ROOT/inventory.before" "$TMP_ROOT/kept.before" 2>/dev/null | cut -f2 | grep -v '^$' >"$TMP_ROOT/had"
+		awk -F'\t' -v had="$TMP_ROOT/had" 'BEGIN { while ((getline p < had) > 0) h[p] = 1 } !($2 in h)' "$left"
+	} >"$INVENTORY.tmp.$$"
+	chmod 600 "$INVENTORY.tmp.$$" && mv -f "$INVENTORY.tmp.$$" "$INVENTORY"
+	if [ -f "$TMP_ROOT/kept.before" ]; then cp -p "$TMP_ROOT/kept.before" "$KEPT_FILE"; fi
+	if [ -f "$TMP_ROOT/state.before" ]; then cp "$TMP_ROOT/state.before" "$STATE_FILE"; else rm -f "$STATE_FILE"; fi
+}
+
+# old_put_back install|restore: reads the record backwards. Returns 1 when
+# something could not go back; it is still in OLD_DIR then
+old_put_back() {
+	local kind a b c rc=0 started=0 n
+	awk '{ l[NR] = $0 } END { for (i = NR; i > 0; i--) print l[i] }' "$OLD_DIR/record.tsv" >"$TMP_ROOT/record.back"
+	while IFS=$'\t' read -r kind a b c; do
+		case "$kind" in
+		auth)
+			# the new gateway may have renewed a sign-in, and then the older copy is dead
+			if [ -f "$a" ] && [ -f "$b" ] && [ "$(sha256_of "$b")" != "$c" ] && [ "$(sha256_of "$a")" = "$c" ] && [ "$b" -nt "$a" ]; then
+				cat "$b" >"$a" || rc=1
+				log_line "a renewed sign-in went back"
+			fi
+			[ "$1" = restore ] || rm -f "$b"
+			;;
+		move)
+			[ -e "$b" ] || [ -L "$b" ] || continue
+			if [ -e "$a" ] || [ -L "$a" ]; then
+				old_set_aside "$a" || { rc=1; continue; }
+			fi
+			mkdir -p "$(dirname "$a")" 2>/dev/null
+			if ! mv "$b" "$a" 2>/dev/null; then
+				rc=1
+				warn "could not put back $(old_name "$a"); it is in $OLD_DIR/files"
+				continue
+			fi
+			log_line "put back $(old_name "$a")"
+			;;
+		esac
+	done <"$TMP_ROOT/record.back"
+	while IFS=$'\t' read -r kind a b c; do
+		case "$kind" in
+		agent)
+			[ "$c" = 1 ] || continue
+			launchctl_bootout "$a"
+			launchctl bootstrap "gui/$UID_NUM" "$b" </dev/null >/dev/null 2>&1 || { rc=1; warn "could not start $a again; try: launchctl bootstrap gui/$UID_NUM $b"; continue; }
+			launchctl kickstart "gui/$UID_NUM/$a" </dev/null >/dev/null 2>&1
+			started=1
+			;;
+		brew)
+			"$(find_brew)" services start "$a" </dev/null >/dev/null 2>&1 || { rc=1; warn "could not start the Homebrew service $a again; try: brew services start $a"; continue; }
+			started=1
+			;;
+		proc)
+			if [ ! -x "$a" ] || [ ! -f "$b" ]; then
+				rc=1
+				warn "start your older gateway again yourself: $a"
+				continue
+			fi
+			# without a terminal of its own, so it outlives this run
+			(trap - INT TERM HUP; cd "$c" 2>/dev/null || cd /; exec nohup "$a" -config "$b" </dev/null >/dev/null 2>&1) &
+			started=1
+			;;
+		app) open "$a" >/dev/null 2>&1 ;;
+		esac
+	done <"$OLD_DIR/record.tsv"
+	if [ "$started" = 1 ]; then
+		n=0
+		while [ "$n" -lt 40 ] && ! (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; do
+			sleep 0.25
+			n=$((n + 1))
+		done
+		if [ "$n" -ge 40 ]; then
+			rc=1
+			warn "the older gateway does not answer on port $PORT yet; if you started it by hand, start it again"
+		fi
+	fi
+	# nothing left in it: no reason to keep the folder
+	if [ "$rc" = 0 ]; then
+		echo restored >"$OLD_DIR/state"
+		if [ -z "$(find "$OLD_DIR/files" "$OLD_DIR/newer" ! -type d 2>/dev/null | head -n 1)" ]; then rm -rf "$OLD_DIR"; fi
+		rmdir "$REPLACED_DIR" 2>/dev/null
+	fi
+	return "$rc"
+}
+
+# a file of the new install where an older one goes back
+old_set_aside() {
+	local to
+	to=$(old_backup_path "$1")
+	to="$OLD_DIR/newer/${to#"$OLD_DIR"/files/}"
+	(umask 077 && mkdir -p "$(dirname "$to")") && rm -rf "$to" && mv "$1" "$to" || return 1
+	if [ -f "$KEPT_FILE" ]; then
+		awk -F'\t' -v p="$1" '$2 != p' "$KEPT_FILE" >"$KEPT_FILE.tmp.$$" && chmod 600 "$KEPT_FILE.tmp.$$" && mv -f "$KEPT_FILE.tmp.$$" "$KEPT_FILE"
+	fi
+}
+
+# from the EXIT trap, when the run stopped before the new gateway answered
+# shellcheck disable=SC2329 # runs from the EXIT trap
+old_failed() {
+	local rc
+	OLD_ACTIVE=0
+	set +e
+	trap '' INT TERM HUP
+	unpend
+	printf 'putting your older setup back...\n' >&2
+	log_line "putting the older setup back"
+	old_undo_install
+	wait_port_free
+	old_put_back install
+	rc=$?
+	if [ -n "$OLD_NEW_AUTH" ] && [ -z "$(find "$OLD_NEW_AUTH" -name '*.json' 2>/dev/null)" ]; then
+		safe_rm_rf "$OLD_NEW_AUTH"
+		inv_del "$OLD_NEW_AUTH"
+	fi
+	if [ "$rc" = 0 ]; then
+		printf 'Your older setup is back as it was and the new one is gone. The log is %s\n' "$LOG_FILE" >&2
+	else
+		printf 'Not everything of your older setup is back. What is missing is in %s; to try again: curl -fsSL %s | bash -s -- restore\n' "$OLD_DIR" "$INSTALL_URL" >&2
+	fi
+}
+
+# the newest backup that did not go back yet
+old_latest() {
+	local d last=""
+	for d in "$REPLACED_DIR"/*/; do
+		d=${d%/}
+		[ -f "$d/record.tsv" ] && [ "$(cat "$d/state" 2>/dev/null)" != restored ] && last=$d
+	done
+	printf '%s' "$last"
+}
+
+cmd_restore() {
+	local kind a b c
+	step "restore"
+	OLD_DIR=$(old_latest)
+	if [ -z "$OLD_DIR" ]; then
+		say "there is no older setup to bring back (nothing in $REPLACED_DIR)"
+		return 0
+	fi
+	say "The older setup of $(basename "$OLD_DIR"):"
+	while IFS=$'\t' read -r kind a b c; do
+		case "$kind" in
+		move) case "$a" in "$AUTH_DIR"/*) ;; *) say "  $(short_path "$a")" ;; esac ;;
+		agent) say "  LaunchAgent $a" ;;
+		brew) say "  Homebrew service $a" ;;
+		proc) say "  $(short_path "$a"), running" ;;
+		esac
+	done <"$OLD_DIR/record.tsv"
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "remove the new install, keep its configs in $OLD_DIR/newer, put these back and start them"
+		return 0
+	fi
+	ask_yes_no "Remove the new install and bring this back?" || refuse "restore needs confirmation: rerun with --yes to confirm"
+	if [ -f "$INVENTORY" ]; then
+		cmd_uninstall >"$TMP_ROOT/uninstall.out"
+		step "restore"
+		[ ! -f "$INVENTORY" ] || warn "files you changed since the install stay; uninstall --force removes them"
+	fi
+	# the port the older gateway had, not the one of a later install
+	PORT=$(awk -F'\t' '$1 == "port" { print $2; exit }' "$OLD_DIR/record.tsv")
+	if grep -q -e '^agent' -e '^brew' -e '^proc' "$OLD_DIR/record.tsv"; then
+		wait_port_free || die "port $PORT is already in use, so the older gateway cannot start"
+	fi
+	set +e
+	old_put_back restore || { set -e; die "cannot restore everything; what is missing is in $OLD_DIR"; }
+	set -e
+	say "your older setup is back"
+	[ ! -d "$OLD_DIR/newer" ] || say "what the new install had at the same places is in $(short_path "$OLD_DIR")/newer"
+	rmdir "$STATE_DIR" 2>/dev/null || true
+	return 0
 }
 
 # --- apply ------------------------------------------------------------------
@@ -3091,7 +3909,7 @@ put_config() {
 	new=$(sha256_of "$rendered")
 	newid=$(render_id "$rendered" "$dst")
 	extra=$(config_extra "$rendered" "$dst")
-	if [ ! -e "$dst" ]; then
+	if [ ! -e "$dst" ] || old_gone "$dst"; then
 		put_file "$rendered" "$dst" 600 "$comp" config "$extra" || true
 		return 0
 	fi
@@ -3147,7 +3965,7 @@ put_config() {
 			put_file "$rendered" "$dst" 600 "$comp" config "$extra" || true
 			return 0
 		fi
-	elif [ "$ADOPT" = 1 ] && ! our_header "$dst"; then
+	elif { [ "$ADOPT" = 1 ] || { [ "$REPLACING" = 1 ] && [ "$dst" = "$LB_CONFIG" ]; }; } && ! our_header "$dst"; then
 		if [ "$DRY_RUN" = 1 ]; then
 			dry "keep existing $dst as is (adopted)"
 		else
@@ -3356,7 +4174,7 @@ apply_gateway_config() {
 	gateway_identity
 	# the key file goes first: a run that stops before the config is written
 	# reuses its key on the next run
-	if [ "$MGMT_NEW" = 1 ] && [ ! -e "$MGMT_KEY_FILE" ]; then
+	if [ "$MGMT_NEW" = 1 ] && { [ ! -e "$MGMT_KEY_FILE" ] || old_gone "$MGMT_KEY_FILE"; }; then
 		if [ "$DRY_RUN" = 1 ]; then
 			dry "install $MGMT_KEY_FILE"
 		else
@@ -3857,7 +4675,11 @@ apply_aybar_key() {
 		;;
 	esac
 	if plutil -extract "$AYBAR_KEY" raw -o - "$AYBAR_CREDS" >/dev/null 2>&1; then
-		notice "$AYBAR_CREDS already has $AYBAR_KEY; left as it is"
+		if [ "$REPLACING" = 1 ]; then
+			notice "ay-bar still has the management key of your older gateway; in ay-bar > Settings > Gateway, set the one from $(short_path "$MGMT_KEY_FILE")"
+		else
+			notice "$AYBAR_CREDS already has $AYBAR_KEY; left as it is"
+		fi
 		state_set aybar_key present
 		return 0
 	fi
@@ -4442,10 +5264,18 @@ cmd_install() {
 		aybar) fetch_aybar ;;
 		esac
 	done
+	if [ "$REPLACING" = 1 ] && [ "$DRY_RUN" != 1 ]; then
+		[ ! -f "$INVENTORY" ] || cp "$INVENTORY" "$TMP_ROOT/inventory.before"
+		[ ! -f "$KEPT_FILE" ] || cp -p "$KEPT_FILE" "$TMP_ROOT/kept.before"
+		[ ! -f "$STATE_FILE" ] || cp "$STATE_FILE" "$TMP_ROOT/state.before"
+	fi
 	open_log
 	if [ "$DRY_RUN" != 1 ]; then
 		INV_READY=1
 		restore_kept
+	fi
+	old_move
+	if [ "$DRY_RUN" != 1 ]; then
 		telemetry_ensure_id
 		telemetry_keep_off
 		# a rollback of the gateway upgrade must leave the install ID alone
@@ -4487,11 +5317,13 @@ cmd_install() {
 		apply_gateway_config
 		apply_gateway_service
 	fi
+	old_commit
 	refresh_aliases
 	apply_aybar_key
 	apply_aybar_client_key
 	finish_aybar
 	component_items "$was"
+	old_done
 	apply_path
 	state_set telemetry_file 1
 	STEP="done"
@@ -4619,7 +5451,7 @@ ask_first() {
 	[ "$NO_CLAUDE_CODE" = 1 ] || find_claude
 	state=$(claude_state)
 	set -- --claude "$state"
-	if [ "$NO_LOGIN" = 1 ] || [ -n "$LOGIN_PROVIDER" ] || [ "$NO_SERVICE" = 1 ] || has_logins ||
+	if [ "$NO_LOGIN" = 1 ] || [ -n "$LOGIN_PROVIDER" ] || [ "$NO_SERVICE" = 1 ] || { has_logins && [ "$REPLACING" = 0 ]; } ||
 		{ ! contains_word "$COMPONENTS" gateway && ! contains_word "$(state_get components)" gateway; }; then
 		[ "$state" != current ] || return 0
 		set -- "$@" --no-provider
@@ -5034,6 +5866,9 @@ EOF2
 			kept_add "$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$kind" "$path" "$(dir_id "$path")" "$origin" "$backup" "$comp" "$class" "$extra")"
 		done <"$TMP_ROOT/dirlines"
 	fi
+	if [ "$CMD" = uninstall ] && [ -n "$(old_latest)" ]; then
+		keep_note "$(old_latest) (your older setup; the restore command brings it back)"
+	fi
 	say "uninstalled ($removed item(s) removed)"
 	if [ -n "$KEPT" ]; then printf 'kept:\n%s' "$KEPT"; fi
 	return 0
@@ -5062,6 +5897,7 @@ cmd_status() {
 		done
 	fi
 	echo "files:      $(awk -F'\t' '$1 != "dir"' "$INVENTORY" 2>/dev/null | awk 'END { print NR }') recorded in $INVENTORY"
+	[ -z "$(old_latest)" ] || echo "older setup: $(old_latest) (the restore command brings it back)"
 	return 0
 }
 
@@ -5249,6 +6085,7 @@ main() {
 	case "$CMD" in
 	install) cmd_install ;;
 	uninstall) cmd_uninstall ;;
+	restore) cmd_restore ;;
 	status) cmd_status ;;
 	doctor) cmd_doctor ;;
 	esac

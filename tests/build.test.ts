@@ -235,13 +235,14 @@ describe("ay-bar", () => {
     expect(sb.callsOf("open")).toEqual([`open\t${join(sb.apps, "ay-bar.app")}`]);
   });
 
-  test("an existing ay-bar.app not installed by ay-shipyard is refused", () => {
+  test("an existing ay-bar.app not installed by ay-shipyard stays", () => {
     const sb = box();
     const src = makeSources(join(sb.root, "src"));
     Bun.spawnSync(["/bin/mkdir", "-p", join(sb.apps, "ay-bar.app/Contents")]);
     const r = sb.run(["install", "--yes", "--source", "build", "--components", "aybar", "--src-dir", src]);
-    expect(r.code).toBe(3);
-    expect(r.err).toContain("ay-bar.app exists and was not installed by ay-shipyard");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("ay-bar.app was not installed by ay-shipyard and stays as it is");
+    expect(existsSync(join(sb.apps, "ay-bar.app/Contents/MacOS"))).toBe(false);
   });
 
   test("an upgrade replaces the whole bundle", () => {

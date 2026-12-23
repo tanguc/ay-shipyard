@@ -283,6 +283,53 @@ export function alive(pid: number): boolean {
   }
 }
 
+// runs the installer on a pseudo-terminal
+// each step waits for a text, then types keys; "signed-in" ends the browser wait
+export type Step = [see: string, keys: string];
+const EXPECT = `set timeout 60
+set stty_init "rows 24 cols 80"
+spawn {*}$argv
+set models 0
+foreach p $env(TTY_SEE) a $env(TTY_KEYS) {
+  expect {
+    -exact $p {}
+    -exact "Use these" {
+      # the model list of a newer ay, taken as it is; it can be drawn twice
+      if {!$models} { set models 1; sleep 0.2; send -- "\\r" }
+      exp_continue
+    }
+    timeout { exit 98 }
+    eof { exit 98 }
+  }
+  sleep 0.2
+  if {$a eq "signed-in"} { close [open $env(STUB_STATE)/signed-in w] } else { send -- $a }
+}
+expect {
+  eof {}
+  timeout { exit 97 }
+}
+catch wait r
+exit [lindex $r 3]
+`;
+
+export function onTty(sb: Sandbox, a: string[], steps: Step[], extra: Record<string, string> = {}) {
+  const script = join(sb.root, "tty.exp");
+  writeFileSync(script, EXPECT);
+  const list = (n: 0 | 1) => steps.map((s) => `"${s[n].replace(/[[\]$"\\]/g, "\\$&").replaceAll("\r", "\\r").replaceAll("\x03", "\\003")}"`).join(" ");
+  // a longer run before this one would show through
+  for (const f of ["tty.out", "tty.err"]) rmSync(join(sb.root, f), { force: true });
+  const r = Bun.spawnSync(["/usr/bin/expect", script, BASH, INSTALL, ...a], {
+    cwd: sb.home,
+    env: { ...sb.env, ...extra, TTY_SEE: list(0), TTY_KEYS: list(1) },
+    // not pipes: the gateway started here outlives expect and would keep them open
+    stdout: Bun.file(join(sb.root, "tty.out")),
+    stderr: Bun.file(join(sb.root, "tty.err")),
+  });
+  const raw = readFileSync(join(sb.root, "tty.out"), "utf8") + readFileSync(join(sb.root, "tty.err"), "utf8");
+  const out = raw.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[=>]|\x1b\][^\x07]*\x07|\r/g, "");
+  return { code: r.exitCode ?? -1, out, raw };
+}
+
 // --- release fixtures ---------------------------------------------------------
 
 export type Shas = Record<string, string>;
