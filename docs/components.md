@@ -8,6 +8,7 @@
 | ay CLI | `ay` | `~/.local/bin/ay`, `~/.config/ay/config.yaml`, and the `~/.local/bin/ay-<profile>` symlinks `ay links` makes, one per profile |
 | management key | with `gateway` | `~/.config/ay/main.management-key`, and an entry in `~/.aybar/credentials.json` when ay-bar is installed (see [keys.md](keys.md)) |
 | install ID | with telemetry on | `~/.config/ay/install-id` (mode 0600), a random UUID sent with the install statistics (see [Telemetry](../README.md#telemetry)); removed by `uninstall` |
+| telemetry switch | with `--no-telemetry` | `~/.config/ay/no-telemetry` (mode 0600): while it exists neither the installer nor `ay` sends statistics or error reports; removed by `uninstall` |
 | ay-bar | `ay-bar` | `/Applications/ay-bar.app`, or `~/Applications/ay-bar.app` (see [sudo](behavior.md#sudo)) |
 | client key for ay-bar | with `gateway` and `ay-bar` | `~/.config/aybar/gateway.json` (see [keys.md](keys.md)) |
 

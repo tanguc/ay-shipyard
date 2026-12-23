@@ -143,8 +143,9 @@ usage: install.sh [install|uninstall|status|doctor] [options]
   --purge                uninstall also removes config, credentials and data
   --use-sudo             allow sudo for a target outside your home that you cannot write
   --allow-root           run as root (files in HOME would become root-owned)
-  --no-telemetry         send no install statistics (AY_TELEMETRY=0 or
-                         DO_NOT_TRACK=1 do the same)
+  --no-telemetry         send no install statistics or error reports, on later
+                         runs and from ay too (AY_TELEMETRY=0 or DO_NOT_TRACK=1
+                         turn them off while they are set)
   -h, --help             this help
 EOF
 }
@@ -861,6 +862,7 @@ init_paths() {
 	AY_CONFIG="$AY_CONFIG_DIR/config.yaml"
 	MGMT_KEY_FILE="$AY_CONFIG_DIR/$AY_GATEWAY_NAME.management-key"
 	INSTALL_ID_FILE="$AY_CONFIG_DIR/install-id"
+	NO_TELEMETRY_FILE="$AY_CONFIG_DIR/no-telemetry"
 	AYBAR_DIR="$HOME/.aybar"
 	AYBAR_DATA="$HOME/Library/Application Support/AyBar"
 	AYBAR_CREDS="$AYBAR_DIR/credentials.json"
@@ -1051,6 +1053,26 @@ telemetry_ensure_id() {
 	TELEMETRY_ID=$(telemetry_read_id)
 }
 
+# installers up to 0.8.2 did not record --no-telemetry, but only an install with
+# telemetry on made an install ID. So an install they left without one stays
+# off, and the next install run writes that down. telemetry_file=1 in the state
+# marks an install since then, where the no-telemetry file alone decides
+telemetry_past_opt_out() {
+	[ -n "$(state_get components)" ] || return 0
+	[ "$(state_get telemetry_file)" != 1 ] || return 0
+	[ -e "$INSTALL_ID_FILE" ] || NO_TELEMETRY=1
+}
+
+# --no-telemetry holds for later runs and for ay, which looks for this file.
+# One that is there already, by hand or from an earlier run, stays as it is
+telemetry_keep_off() {
+	local tmp="$TMP_ROOT/no-telemetry"
+	[ "$NO_TELEMETRY" = 1 ] || return 0
+	[ ! -e "$NO_TELEMETRY_FILE" ] && [ ! -L "$NO_TELEMETRY_FILE" ] || return 0
+	printf 'no statistics and no error reports are sent while this file exists\n' >"$tmp" || return 0
+	put_file "$tmp" "$NO_TELEMETRY_FILE" 600 shipyard telemetry >/dev/null || true
+}
+
 # a release version as is, anything else (a build ahead of its tag, unknown) as other
 # shellcheck disable=SC2329 # runs from the EXIT trap
 telemetry_version() {
@@ -1228,6 +1250,179 @@ telemetry_payload() {
 	printf '%s%s}\n' "$(telemetry_profile)" "$usage"
 }
 
+# the errors of the preflight checks or of doctor, one per line; any other error
+# is in the log
+LAST_ERROR=""
+
+# the only texts an error report can carry. Each is a fixed part of a message
+# of this script, the first one found in a line stands for it: paths, names and
+# whatever a tool printed never leave the Mac. The lint test wants an entry for
+# every message
+TELEMETRY_TEXTS="manifest not found
+cannot read the volume UUID
+cannot read
+unsupported manifest
+HOME is not set
+HOME must be an absolute path
+HOME contains a tab or newline
+HOME does not exist
+uninstall first to change --prefix
+uninstall first to change AY_SHIPYARD_LABEL_PREFIX
+unsupported CPU
+needs sudo; rerun with --use-sudo
+was refused
+cannot create
+cannot back up
+cannot copy
+cannot chmod
+cannot replace
+ad-hoc signing failed
+is built from source and needs Go
+from its go.mod), found
+needs a C compiler for cgo
+the manifest marks a release but names no version
+the manifest pins no checksum
+no source checkout; pass --src-dir
+is not an ay-gateway checkout
+is a gateway plugin: install the gateway too
+builds against a local ay-gateway
+does not require github.com/tanguc/ay-gateway
+cannot tell which ay-gateway version is installed
+in its go.mod but the gateway is
+is built for ay-gateway
+has no release assets and no source checkout
+does not look like the
+is on an external volume; its spill and queue
+existing files ay-shipyard will not touch
+changed since ay-shipyard installed it
+exists and was not installed by ay-shipyard
+exists and was not written by ay-shipyard
+is not writable
+is in your home but not writable
+is loaded but not from
+runs the gateway with
+Homebrew service
+is already in use
+is another copy of plugin
+needs macOS
+download failed (interrupted or not found)
+checksum mismatch for compat.txt
+names no gateway version
+was built against ay-gateway
+checksums.txt has no entry
+checksum mismatch
+does not match the one pinned in the manifest
+is not a valid zip archive
+contains an unsafe path
+cannot unpack
+release has no regular file
+is built for x86_64
+is not built for
+is not a macOS executable
+building ay-bar failed
+the ay-bar build produced no app
+has no ay-bar.app at its top level
+has bundle id
+openssl rand failed
+cannot change
+cannot write the management key
+cannot write the client key
+cannot write
+cannot merge
+generated plist
+launchctl bootstrap failed
+the previous version is back and answering
+the previous version does not answer either
+cannot find management.secret-key
+cannot restart
+the gateway does not answer on port
+the logbook writer socket path would be longer
+cannot remove
+cannot restore
+cannot find the end of the ay-shipyard block
+--host needs a newer ay
+purge needs confirmation
+refusing to remove
+want 0600
+is empty
+nothing answers the management API
+the gateway rejected the key
+the management API is off
+management API on port
+missing:
+changed since install
+not validly signed
+quarantine flag set
+not loaded
+nothing answers on port
+answered HTTP
+needs your own Google OAuth client
+cannot install
+building"
+
+# telemetry_message EXIT_CODE: what went wrong in this run, in fixed words
+# shellcheck disable=SC2329 # runs from the EXIT trap
+telemetry_message() {
+	local errors=$LAST_ERROR f=$LOG_BUF line text word out="" nl=$'\n'
+	[ "$LOG_OPEN" = 1 ] && f=$LOG_FILE
+	if [ -z "$errors" ] && [ -f "$f" ]; then
+		# the log holds earlier runs too; each starts with its own line
+		errors=$(awk '/^[^]]*\] ay-shipyard / { e = "" } /^[^]]*\] error: / { e = $0; sub(/^[^]]*\] error: /, "", e) } END { print e }' "$f" 2>/dev/null || true)
+	fi
+	[ -n "$errors" ] || { printf 'stopped with exit %s' "$1"; return 0; }
+	while IFS= read -r line; do
+		line=${line#"${line%%[! -]*}"}
+		while IFS= read -r text; do
+			case "$line" in *"$text"*) ;; *) continue ;; esac
+			word=${line%%[ :]*}
+			case "$word" in gateway | bulkhead | logbook | ay | ay-bar | aybar) text="${word/aybar/ay-bar}: $text" ;; esac
+			if [[ $line =~ answered\ HTTP\ ([0-9]{3})$ ]]; then text="$text ${BASH_REMATCH[1]}"; fi
+			case "$nl$out$nl" in *"$nl$text$nl"*) ;; *) out="${out:+$out$nl}$text" ;; esac
+			break
+		done <<<"$TELEMETRY_TEXTS"
+	done <<<"$errors"
+	[ -n "$out" ] || out="other error, exit $1"
+	out=${out//$nl/; }
+	printf '%s' "${out:0:300}"
+}
+
+# telemetry_error_payload EXIT_CODE STEP: the body for /v1/errors
+# (telemetry/src/errors.ts), one line; nothing when the Mac is unknown
+# shellcheck disable=SC2329 # runs from the EXIT trap
+telemetry_error_payload() {
+	local c v vers="" macos=$MACOS arch=$ARCH id="" now
+	[ -n "$arch" ] || arch=$(uname -m)
+	case "$arch" in aarch64 | arm64) arch=arm64 ;; amd64 | x86_64) arch=amd64 ;; *) return 1 ;; esac
+	[ -n "$macos" ] || macos=$(sw_vers -productVersion 2>/dev/null || true)
+	[[ $macos =~ $TELEMETRY_MACOS_RE ]] || macos=0
+	for c in ay gateway bulkhead aybar; do
+		v=""
+		if [ "$CMD" = install ] && contains_word "$COMPONENTS" "$c"; then v=$(cvar TARGET "$c"); fi
+		[ -n "$v" ] || v=$(printf '%s' "$TELEMETRY_PREV" | tr ',' '\n' | sed -n "s/^$c=//p")
+		[[ $v =~ $TELEMETRY_RELEASE_RE ]] || continue
+		vers="$vers\"$(shown "$c")\":\"$v\","
+	done
+	if [[ $SHIPYARD_VERSION =~ $TELEMETRY_RELEASE_RE ]]; then vers="$vers\"installer\":\"$SHIPYARD_VERSION\","; fi
+	[ -z "$TELEMETRY_ID" ] || id="\"install_id\":\"$TELEMETRY_ID\","
+	now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	printf '{"schema":1,%s"source":"installer","versions":{%s},"macos":"%s","arch":"%s","events":[{"component":"installer","code":"%s","message":"%s","count":1,"first":"%s","last":"%s"}]}\n' \
+		"$id" "${vers%,}" "$macos" "$arch" "$(printf '%s' "$2" | tr - _)" "$(telemetry_message "$1")" "$now" "$now"
+}
+
+# telemetry_send_error EXIT_CODE STEP: the error report of a failed run, next to
+# its statistics event
+# shellcheck disable=SC2329 # runs from the EXIT trap
+telemetry_send_error() {
+	local json
+	case "$TELEMETRY_URL" in */v1/install) ;; *) return 0 ;; esac
+	# built before the background part: the log buffer is gone a moment later
+	json=$(telemetry_error_payload "$1" "$2") || return 0
+	(
+		printf '%s' "$json" | curl -q -s -o /dev/null --max-time 3 --proto '=https' -A ay-shipyard \
+			-H 'Content-Type: application/json' --data-binary @- "${TELEMETRY_URL%/install}/errors"
+	) </dev/null >/dev/null 2>&1 &
+}
+
 # telemetry_send EXIT_CODE, from the EXIT trap. A usage error (2) or an
 # interrupt (130) sends nothing
 # shellcheck disable=SC2329 # runs from the EXIT trap
@@ -1246,6 +1441,7 @@ telemetry_send() {
 	# the body is built and posted in the background, once, capped at 3 seconds
 	# for the post and 2 for each local gateway query: the run never waits for
 	# it and its outcome changes nothing. -q keeps ~/.curlrc out
+	[ "$result" = ok ] || telemetry_send_error "$1" "$step"
 	(
 		json=$(telemetry_payload "$result" "$step") || exit 0
 		printf '%s' "$json" | curl -q -s -o /dev/null --max-time 3 --proto '=https' -A ay-shipyard \
@@ -2025,6 +2221,7 @@ plan_install() {
 $CONFLICTS    nothing was changed. --adopt takes them over (after a backup), --force replaces files ay-shipyard wrote that were changed since"
 	fi
 	if [ -n "$PREFLIGHT_ERRORS" ]; then
+		LAST_ERROR=$PREFLIGHT_ERRORS
 		printf 'error: cannot install:\n%s' "$PREFLIGHT_ERRORS" >&2
 		exit 3
 	fi
@@ -4231,6 +4428,7 @@ cmd_install() {
 		INV_READY=1
 		restore_kept
 		telemetry_ensure_id
+		telemetry_keep_off
 		# a rollback of the gateway upgrade must leave the install ID alone
 		ROLLBACK=""
 		if [ -f "$STATE_FILE" ]; then
@@ -4272,6 +4470,7 @@ cmd_install() {
 	finish_aybar
 	component_items "$was"
 	apply_path
+	state_set telemetry_file 1
 	STEP="done"
 	print_summary
 	# the end of a run that signs somebody in for the first time says it itself
@@ -4727,7 +4926,8 @@ EOF2
 		done
 	fi
 	if [ "$PURGE" = 1 ] && [ "$had_ay" = 1 ]; then
-		rm -f "$HOME/Library/Caches/ay/claude-version.json"
+		# what ay notes about its own failures and the reports it sent
+		rm -f "$HOME/Library/Caches/ay/claude-version.json" "$HOME/Library/Caches/ay/errors.jsonl" "$AY_CONFIG_DIR/report-state.json"
 		rmdir "$HOME/Library/Caches/ay" 2>/dev/null || true
 		if [ -d "$HOME/Library/Caches/ay" ]; then keep_note "$HOME/Library/Caches/ay (holds files that are not from ay)"; fi
 	fi
@@ -4886,6 +5086,7 @@ doc_ok() { printf 'ok    %s\n' "$*"; }
 doc_warn() { printf 'warn  %s\n' "$*"; }
 doc_fail() {
 	printf 'FAIL  %s\n' "$*"
+	LAST_ERROR="$LAST_ERROR$*"$'\n'
 	DOC_FAIL=1
 }
 
@@ -4940,7 +5141,10 @@ cmd_doctor() {
 			;;
 		esac
 		if [ ! -e "$path" ]; then
-			if [ "$class" = telemetry ]; then
+			if [ "$path" = "$NO_TELEMETRY_FILE" ]; then
+				# deleting it is how telemetry is turned on again
+				:
+			elif [ "$class" = telemetry ]; then
 				doc_warn "install ID file is gone: $path; the next install creates a new one"
 			else
 				doc_fail "missing: $path"
@@ -5003,6 +5207,8 @@ main() {
 	parse_args "$@"
 	load_manifest
 	TELEMETRY_URL=$(mf_get telemetry.url)
+	# read once here: an uninstall removes the file before its event would go out
+	if [ -e "${HOME:-}/.config/ay/no-telemetry" ] || [ -L "${HOME:-}/.config/ay/no-telemetry" ]; then NO_TELEMETRY=1; fi
 	detect_terminal
 	if [ "$CMD" = install ] && [ -t 1 ]; then
 		if [ "$COLOR" = 1 ]; then printf '\033[1;35mAyStack\033[m installer\n'; else printf 'AyStack installer\n'; fi
@@ -5012,6 +5218,7 @@ main() {
 	if [ "$LOGIN_PROVIDER" = antigravity ]; then
 		! missing=$(gemini_missing) || refuse "--login gemini needs your own Google OAuth client: set $missing"
 	fi
+	telemetry_past_opt_out
 	telemetry_on && telemetry_snapshot
 	detect_platform
 	case "$CMD" in

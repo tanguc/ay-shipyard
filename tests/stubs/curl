@@ -29,7 +29,9 @@ if [ "$stdin_cfg" = 0 ]; then
 			if [ -n "${STUB_STATE:-}" ]; then
 				n=$(find "$STUB_STATE" -maxdepth 1 -name 'post.*' 2>/dev/null | wc -l | tr -d ' ')
 				printf '%s' "$body" >"$STUB_STATE/.post.tmp.$$"
-				mv "$STUB_STATE/.post.tmp.$$" "$STUB_STATE/post.$n"
+				# a failed run posts two bodies at once; ln never overwrites
+				while [ "$n" -lt 1000 ] && ! ln "$STUB_STATE/.post.tmp.$$" "$STUB_STATE/post.$n" 2>/dev/null; do n=$((n + 1)); done
+				rm -f "$STUB_STATE/.post.tmp.$$"
 			fi
 			[ -n "${STUB_CURL_SLEEP:-}" ] && sleep "$STUB_CURL_SLEEP"
 			break

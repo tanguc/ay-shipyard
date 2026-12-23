@@ -132,15 +132,19 @@ The event holds versions, Mac model, CPU, RAM, free disk, locale, time zone, an 
 
 Turn it off with any of:
 
-- `--no-telemetry`
+- `--no-telemetry`. An install with it also writes `~/.config/ay/no-telemetry`, which keeps later runs and `ay` quiet too; delete the file to turn telemetry on again, `uninstall` removes it
 - `AY_TELEMETRY=0` (also `false`, `no`, `off`)
 - `DO_NOT_TRACK=1` (any value but empty, `0` or `false`)
+
+An install made by ay-shipyard 0.8.2 or older with telemetry off stays off: it has no install ID, and an upgrade takes that as your answer and writes the file.
+
+The two variables count only where they are set, so put them in your shell profile to cover `ay` as well. Each switch covers the statistics and the [error reports](#error-reports).
 
 With telemetry off nothing is sent, no install ID is created and the gateway is not asked for its counts. An empty `telemetry.url` in the manifest sends nothing either.
 
 The event goes to the `telemetry.url` in the manifest, `https://ay-telemetry.driftops.cloud/v1/install`. The request is a single `curl` POST over `https://` only, in the background, with a 3 second limit and no retry; it never delays or fails the run, and `~/.curlrc` is not read for it.
 
-The body is this JSON object and nothing else. The fields marked optional are left out when the installer cannot read them:
+The body of the install event is this JSON object and nothing else. The fields marked optional are left out when the installer cannot read them:
 
 | Field | Values |
 | --- | --- |
@@ -175,9 +179,20 @@ Example:
 
 What is kept. The receiver is self-hosted by the author of AyStack. For each event it stores the time it arrived (UTC, to the millisecond), the IP address of the request, the country, region, city, network number (ASN) and network name looked up from that address in a local database, and the body above. It stores no request headers and no user agent. There is no expiry: all of it is kept indefinitely. The IP address is not in the body; the receiver reads it from the connection. The home router in front of the receiver also keeps its usual connection log (client IP, 31 days). The location is used to count usage by country.
 
-The body is checked against one exact shape (`telemetry/src/schema.ts` is the contract the tests check the installer against): every value is cut down to a fixed word, a number or a strict pattern before it's sent, so no user or host name, path, error text, account name or email can be in it. To stop all of it, use any of the switches above.
+The body of the install event is checked against one exact shape (`telemetry/src/schema.ts` is the contract the tests check the installer against): every value is cut down to a fixed word, a number or a strict pattern before it's sent, so no user or host name, path, error text, account name or email can be in it. To stop all of it, use any of the switches above.
 
-IP Geolocation by [DB-IP](https://db-ip.com) (IP to City Lite and IP to ASN Lite, CC BY 4.0). It covers both the install event and the download link.
+### Error reports
+
+When something fails, `ay` and the installer send an error report to `/v1/errors` on the same host, so a bug reaches us without you having to write it up. The installer sends one when a run fails, next to its statistics event. A report holds:
+
+- the install ID (the one above, when there is one), the macOS version, `arm64` or `amd64`, and the versions of `ay`, the gateway, the bulkhead, ay-bar, Claude Code and the installer, as far as the sender knows them
+- for each error: the part that failed (`ay`, `gateway`, `bulkhead`, `installer` or `claude-code`), a short code such as `fetch_gateway`, a message of at most 300 characters, how often it happened, and when it happened first and last
+
+Prompts, replies, keys, emails and file names don't belong in a report. The installer only sends fixed phrases from its own list, such as `cannot replace`, never the full message. Messages from `ay` can be freer text, so they are cleaned: emails, tokens and other long secrets, paths, IP addresses and company GitHub names (`*.ghe.com`) are replaced by a placeholder such as `<email>` before they are sent, and the receiver does the same again with every message before it stores it. That cleaning goes by patterns. It can miss something written in a way it doesn't know; if that is a risk for you, turn telemetry off.
+
+Error reports are kept like the install events: with the time they arrived, your IP address and the country, region, city and network looked up from it, indefinitely. [telemetry/README.md](telemetry/README.md#error-reports) has the exact format and [telemetry/src/errors.ts](telemetry/src/errors.ts) the cleaning.
+
+IP Geolocation by [DB-IP](https://db-ip.com) (IP to City Lite and IP to ASN Lite, CC BY 4.0). It covers the install event, the error reports and the download link.
 
 ## AyStack
 

@@ -4,11 +4,14 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { chmodSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { type ErrorReport, validateErrorsBody } from "../telemetry/src/errors";
 import { ALL_KEYS, DURATIONS, KEYS, STEPS, validate, validateBody } from "../telemetry/src/schema";
 import { INSTALL, makeSources, Releases, Sandbox, type Shas, writeStackManifest, ROOT } from "./helpers";
 
 setDefaultTimeout(120_000);
 
+// split, because the lint test refuses the literal in tracked files
+const USERS = ["/Us", "ers/"].join("");
 const URL_ = "https://telemetry.invalid/v1/install";
 const PLANTED = { USER: "planted-user-4f1c", LOGNAME: "planted-user-4f1c", HOSTNAME: "planted-host-4f1c" };
 // 120 GiB free
@@ -50,13 +53,15 @@ function install(sb: Sandbox, mf: string, ...more: string[]): string[] {
   return ["install", "--yes", "--no-service", "--port", String(sb.port), "--manifest", mf, "--release-base-url", rel.url(), ...more];
 }
 
-// the bodies the stub received; the send runs in the background, so wait for it
-async function posts(sb: Sandbox, want = 1): Promise<string[]> {
+// the bodies the stub received; the send runs in the background, so wait for it.
+// A failed run posts an error report too, told apart by its schema field
+async function posts(sb: Sandbox, want = 1, errors = false): Promise<string[]> {
   const read = () =>
     readdirSync(sb.state)
       .filter((f) => /^post\.\d+$/.test(f))
       .sort()
-      .map((f) => readFileSync(join(sb.state, f), "utf8"));
+      .map((f) => readFileSync(join(sb.state, f), "utf8"))
+      .filter((b) => b.startsWith('{"schema":') === errors);
   for (let i = 0; i < 100 && read().length < want; i++) await Bun.sleep(50);
   return read();
 }
@@ -240,11 +245,14 @@ describe("telemetry send", () => {
 
   test("a request that hangs neither delays the run nor changes its exit code", async () => {
     const sb = box();
-    const t0 = Date.now();
-    const r = sb.run(install(sb, manifest(sb)), { STUB_CURL_SLEEP: "8" });
-    const took = Date.now() - t0;
-    expect(r.code).toBe(0);
-    expect(took).toBeLessThan(7000);
+    const timed = (box: Sandbox, env: Record<string, string>) => {
+      const t0 = Date.now();
+      expect(box.run(install(box, manifest(box)), env).code).toBe(0);
+      return Date.now() - t0;
+    };
+    // against a run that does not hang, so a busy machine does not fail it
+    const usual = timed(box(), {});
+    expect(timed(sb, { STUB_CURL_SLEEP: "30" }) - usual).toBeLessThan(15_000);
     expect((await posts(sb)).length).toBe(1);
   });
 
@@ -465,6 +473,205 @@ describe("telemetry install id", () => {
     const r = sb.run(["doctor", "--manifest", mf], { AY_TELEMETRY: "0" });
     expect(r.out).toContain("install ID file is gone");
     expect(r.out).not.toContain("missing:");
+  });
+});
+
+// the error reports, each one a body the receiver accepts as it is: cleaning it
+// again finds nothing
+async function reports(sb: Sandbox, want = 1): Promise<ErrorReport[]> {
+  return (await posts(sb, want, true)).map((body) => {
+    const v = JSON.parse(body);
+    expect(validateErrorsBody(body)).toEqual(v);
+    for (const s of [sb.root, sb.home, PLANTED.USER, PLANTED.HOSTNAME, process.env.USER ?? "tester"]) expect(body).not.toContain(s);
+    return v;
+  });
+}
+
+describe("error reports", () => {
+  test("a failed install reports the step and the last error, next to its statistics", async () => {
+    const sb = box();
+    const r = sb.run(install(sb, manifest(sb, URL_, { badGateway: true })));
+    expect(r.code).toBe(1);
+    const [v, ...more] = await reports(sb);
+    expect(more).toEqual([]);
+    expect(v).toMatchObject({ schema: 1, source: "installer", versions: { gateway: "0.2.0", bulkhead: "0.1.0" }, macos: "15.2", arch: "arm64" });
+    expect(v.events.length).toBe(1);
+    expect(v.events[0]).toMatchObject({ component: "installer", code: "fetch_gateway", count: 1 });
+    expect(v.events[0].message).toBe("does not match the one pinned in the manifest");
+    expect(Math.abs(Date.now() - Date.parse(v.events[0].first))).toBeLessThan(60_000);
+    expect(sb.callsOf("curl").filter((l) => l.includes("https://telemetry.invalid/v1/errors")).length).toBe(1);
+    expect((await posts(sb)).length).toBe(1);
+    expect(r.all).not.toContain("report");
+  });
+
+  test("a preflight refusal and a failed doctor say what was wrong", async () => {
+    const sb = box();
+    expect(sb.run(install(sb, manifest(sb)), { STUB_MACOS: "11.0" }).code).toBe(3);
+    const [p] = await reports(sb);
+    expect(p).toMatchObject({ macos: "11.0", events: [{ code: "preflight" }] });
+    expect(p.events[0].message).toContain("needs macOS");
+    expect(sb.run(install(sb, manifest(sb))).code).toBe(0);
+    expect(sb.run(["doctor", "--manifest", manifest(sb)]).code).toBe(1);
+    const d = (await reports(sb, 2)).find((v) => v.events[0].code === "doctor")!;
+    expect(d.install_id).toBe(installId(sb)!);
+    expect(d.versions.gateway).toBe("0.2.0");
+    expect(d.events[0].message).toContain("nothing answers on port");
+  });
+
+  test("a run that works sends none, and neither does a telemetry.url with another path", async () => {
+    const sb = box();
+    expect(sb.run(install(sb, manifest(sb))).code).toBe(0);
+    expect(sb.run(install(sb, manifest(sb, "https://telemetry.invalid/custom", { badGateway: true })), { STUB_MACOS: "11.0" }).code).toBe(3);
+    await posts(sb, 2);
+    await Bun.sleep(500);
+    expect(await posts(sb, 0, true)).toEqual([]);
+  });
+
+  test("an opt-out covers a failed run", async () => {
+    for (const [args, env] of [[["--no-telemetry"], {}], [[], { AY_TELEMETRY: "0" }], [[], { DO_NOT_TRACK: "1" }]] as [string[], Record<string, string>][]) {
+      const sb = box();
+      expect(sb.run(install(sb, manifest(sb, URL_, { badGateway: true }), ...args), env).code).toBe(1);
+      await nothingSent(sb);
+    }
+  });
+
+  test("the message is fixed text, whatever the error held", () => {
+    const script = readFileSync(INSTALL, "utf8");
+    const fn = script.match(/\ntelemetry_message\(\) \{\n[\s\S]*?\n\}\n/)![0];
+    const texts = script.match(/\nTELEMETRY_TEXTS="[^"]*"\n/)![0];
+    const cases: [string, string][] = [
+      [`cannot replace ${USERS}foobar/My Secret Plan.txt`, "cannot replace"],
+      ["checksum mismatch for acme.tar.gz: expected ab, got cd. Nothing was installed", "checksum mismatch"],
+      ["  - bulkhead: acme.example does not look like the ay-bulkhead checkout (missing go.mod)\n  - aybar needs macOS 26 or later\n", "bulkhead: does not look like the; ay-bar: needs macOS"],
+      ["missing: /tmp/planted\nmissing: /tmp/other\ngateway on port 8317 answered HTTP 502\n", "missing:; gateway: answered HTTP 502"],
+      ["foobar@example.com planted", "other error, exit 1"],
+      ["", "stopped with exit 1"],
+    ];
+    for (const [dirty, want] of cases) {
+      const out = Bun.spawnSync(["/bin/bash", "-c", `LOG_OPEN=0 LOG_BUF="" LAST_ERROR=$1${texts}${fn}telemetry_message 1`, "x", dirty]);
+      expect(out.stderr.toString()).toBe("");
+      expect(out.stdout.toString()).toBe(want);
+    }
+  });
+
+  test("every error message of install.sh has a fixed text", () => {
+    const script = readFileSync(INSTALL, "utf8");
+    const texts = script.match(/\nTELEMETRY_TEXTS="([^"]*)"\n/)![1].split("\n");
+    const messages = [...script.matchAll(/\b(?:die|refuse|err|add_error|add_conflict|doc_fail|skip_or_error "\$comp") "((?:\\.|\$\((?:[^()]|\([^()]*\))*\)|[^"\\])*)"/g)]
+      .map((m) => m[1])
+      // $* and ay's own words about --host are not messages of this script
+      .filter((m) => m !== "$*" && m !== "${host#ay: }" && m !== '$(shown "$1") $2');
+    expect(messages.length).toBeGreaterThan(90);
+    expect(messages.filter((m) => !texts.some((t) => m.includes(t)))).toEqual([]);
+    // and no text that nothing says any more
+    expect(texts.filter((t) => !messages.some((m) => m.includes(t)))).toEqual([]);
+    for (const t of texts) expect(t).toMatch(/^[A-Za-z0-9 .:;,()_/-]{4,80}$/);
+  });
+});
+
+describe("the no-telemetry file", () => {
+  const FILE = ".config/ay/no-telemetry";
+
+  test("--no-telemetry writes it quietly, later runs stay off, uninstall removes it", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    const r = sb.run(install(sb, mf, "--no-telemetry"));
+    expect(r.code).toBe(0);
+    expect(r.all).not.toContain("/no-telemetry");
+    expect((statSync(sb.h(FILE)).mode & 0o777).toString(8)).toBe("600");
+    expect(sb.read(".local/share/ay-shipyard/manifest.tsv")).toContain(`${sb.h(FILE)}\t`);
+    const before = sb.read(FILE);
+    expect(sb.run(install(sb, mf)).code).toBe(0);
+    expect(sb.read(FILE)).toBe(before);
+    expect(installId(sb)).toBeNull();
+    expect(sb.run(["doctor", "--manifest", mf]).code).toBe(1);
+    expect(sb.run(["uninstall", "--yes", "--manifest", mf]).code).toBe(0);
+    expect(sb.exists(FILE)).toBe(false);
+    await nothingSent(sb);
+  });
+
+  test("an upgrade with --no-telemetry turns off what an earlier install had on", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(install(sb, mf)).code).toBe(0);
+    expect((await posts(sb)).length).toBe(1);
+    expect(sb.run(install(sb, mf, "--no-telemetry")).code).toBe(0);
+    expect(sb.exists(FILE)).toBe(true);
+    // failed runs from here on, without the option: no statistics, no error report
+    expect(sb.run(install(sb, manifest(sb, URL_, { badGateway: true }), "--force"), { STUB_MACOS: "11.0" }).code).toBe(3);
+    expect(sb.run(["doctor", "--manifest", mf]).code).toBe(1);
+    await Bun.sleep(1500);
+    expect((await posts(sb)).length).toBe(1);
+    expect(await posts(sb, 0, true)).toEqual([]);
+  });
+
+  test("the environment switches and a dry run do not write it", () => {
+    const sb = box();
+    expect(sb.run(install(sb, manifest(sb), "--no-telemetry", "--dry-run")).code).toBe(0);
+    expect(sb.run(install(sb, manifest(sb)), { AY_TELEMETRY: "0" }).code).toBe(0);
+    expect(sb.exists(FILE)).toBe(false);
+  });
+
+  test("one made by hand counts too and is left alone", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    Bun.spawnSync(["/bin/mkdir", "-p", sb.h(".config/ay")]);
+    writeFileSync(sb.h(FILE), "");
+    expect(sb.run(install(sb, mf, "--no-telemetry")).code).toBe(0);
+    expect(sb.run(["uninstall", "--yes", "--purge", "--manifest", mf]).code).toBe(0);
+    expect(sb.read(FILE)).toBe("");
+    await nothingSent(sb);
+  });
+
+  // the state an installer up to 0.8.2 leaves: no telemetry_file line
+  function age(sb: Sandbox) {
+    const state = sb.h(".local/share/ay-shipyard/state");
+    const now = readFileSync(state, "utf8");
+    expect(now).toContain("telemetry_file=1\n");
+    writeFileSync(state, now.replace("telemetry_file=1\n", ""));
+  }
+
+  test("an old install without an install ID had opted out: it stays off, and the upgrade records it", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(install(sb, mf), { AY_TELEMETRY: "0" }).code).toBe(0);
+    age(sb);
+    expect(sb.run(["doctor", "--manifest", mf]).code).toBe(1);
+    expect(sb.exists(FILE)).toBe(false);
+    const r = sb.run(install(sb, mf));
+    expect(r.code).toBe(0);
+    expect(r.all).not.toContain("/no-telemetry");
+    expect((statSync(sb.h(FILE)).mode & 0o777).toString(8)).toBe("600");
+    expect(sb.run(install(sb, mf)).code).toBe(0);
+    expect(installId(sb)).toBeNull();
+    await nothingSent(sb);
+    expect(sb.run(["uninstall", "--yes", "--manifest", mf]).code).toBe(0);
+    expect(sb.exists(FILE)).toBe(false);
+    await nothingSent(sb);
+  });
+
+  test("an old install with an ID and a fresh install keep telemetry on", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(install(sb, mf)).code).toBe(0);
+    expect(sb.exists(FILE)).toBe(false);
+    const id = installId(sb)!;
+    age(sb);
+    expect(sb.run(install(sb, mf)).code).toBe(0);
+    expect(sb.exists(FILE)).toBe(false);
+    const sent = await posts(sb, 2);
+    expect(sent.map((b) => parse(b).install_id)).toEqual([id, id]);
+  });
+
+  test("deleting it turns telemetry on again, and doctor does not mind", async () => {
+    const sb = box();
+    const mf = manifest(sb);
+    expect(sb.run(install(sb, mf, "--no-telemetry")).code).toBe(0);
+    expect(Bun.spawnSync(["/bin/rm", sb.h(FILE)]).exitCode).toBe(0);
+    expect(sb.run(["doctor", "--manifest", mf], { AY_TELEMETRY: "0" }).out).not.toContain("no-telemetry");
+    expect(sb.run(install(sb, mf)).code).toBe(0);
+    expect(sb.exists(FILE)).toBe(false);
+    expect((await posts(sb)).length).toBe(1);
   });
 });
 

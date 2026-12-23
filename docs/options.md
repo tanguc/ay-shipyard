@@ -34,7 +34,7 @@ install.sh [install|uninstall|status|doctor] [options]
 | `--purge` | uninstall also removes configs, credentials and data |
 | `--use-sudo` | allow sudo for a target outside your home that you can't write |
 | `--allow-root` | run as root anyway |
-| `--no-telemetry` | send no install statistics (see [Telemetry](../README.md#telemetry)) |
+| `--no-telemetry` | send no install statistics and no error reports. An install also writes `~/.config/ay/no-telemetry`, so later runs without the option and `ay` send nothing either, until you delete that file (see [Telemetry](../README.md#telemetry)) |
 
 Exit codes: 0 done, 1 failed while changing things (the state manifest lists what is there, `uninstall` removes it), 2 usage error, 3 refused before changing anything.
 
@@ -42,7 +42,7 @@ Exit codes: 0 done, 1 failed while changing things (the state manifest lists wha
 
 | Variable | Default | Use |
 | --- | --- | --- |
-| `AY_TELEMETRY`, `DO_NOT_TRACK` | unset | turn the install statistics off (see [Telemetry](../README.md#telemetry)) |
+| `AY_TELEMETRY`, `DO_NOT_TRACK` | unset | `AY_TELEMETRY=0` or `DO_NOT_TRACK=1` turns the install statistics and the [error reports](../README.md#error-reports) off while it is set (see [Telemetry](../README.md#telemetry)) |
 | `AY_SHIPYARD_HEALTH_TIMEOUT` | `20` | seconds to wait for the gateway to answer `/v1/models` |
 | `AY_SHIPYARD_APPLICATIONS_DIR` | `/Applications` | where ay-bar goes when writable |
 | `AY_SHIPYARD_LABEL_PREFIX` | `com.tanguc.` | LaunchAgent label prefix of a fresh install |

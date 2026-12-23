@@ -238,9 +238,11 @@ describe("uninstall", () => {
     put(sb, "Library/Application Support/AyBar/Probe/.claude/settings.json", "{}");
     put(sb, "Library/Preferences/com.tanguc.aybar.plist", "x");
     put(sb, "Library/Caches/ay/claude-version.json", "{}");
+    put(sb, "Library/Caches/ay/errors.jsonl", "{}\n");
+    put(sb, ".config/ay/report-state.json", "{}");
     put(sb, ".aybar/settings.json", "{}");
   }
-  const MINE = ["Library/Application Support/AyBar", "Library/Preferences/com.tanguc.aybar.plist", "Library/Caches/ay"];
+  const MINE = ["Library/Application Support/AyBar", "Library/Preferences/com.tanguc.aybar.plist", "Library/Caches/ay", ".config/ay/report-state.json"];
 
   test("--purge takes what our programs left, after a plain uninstall too", () => {
     for (const plain of [false, true]) {
@@ -254,7 +256,7 @@ describe("uninstall", () => {
         expect(sb.callsOf("defaults").filter((l) => l.includes("delete"))).toEqual([]);
       }
       ok(sb, ["uninstall", "--yes", "--purge"]);
-      for (const f of [...MINE, ".local/share/ay-gateway"]) expect(`${f} ${sb.exists(f)}`).toBe(`${f} false`);
+      for (const f of [...MINE, ".config/ay", ".local/share/ay-gateway"]) expect(`${f} ${sb.exists(f)}`).toBe(`${f} false`);
       expect(sb.callsOf("defaults")).toContain("defaults\tdelete com.tanguc.aybar");
     }
   });
