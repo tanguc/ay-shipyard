@@ -122,6 +122,31 @@ describe("clean", () => {
   ];
   for (const [dirty, want] of cases) test(dirty.slice(0, 50).replace(/[^ -~]/g, " "), () => expect(clean(dirty)).toBe(want));
 
+  test("model ids stay readable", () => {
+    for (const id of [
+      "claude-haiku-4-5-20251001", "claude-opus-4-1-20250805", "claude-3-5-sonnet-20241022", "claude-sonnet-4-5-20250929[1m]", "claude-newname-7-20280101",
+      "gpt-4o-mini-2024-07-18", "gpt-5.1-codex-max-high", "gpt-3.5-turbo-instant-0613", "gemini-2.5-flash-preview-09-2025", "gemini-2.0-flash-thinking-exp-1219",
+      "copilot/claude-haiku-4-5-20251001", "copilot/gpt-4o-mini-2024-07-18", "models/gemini-2.5-flash-preview-09-2025:generateContent",
+    ])
+      for (const m of [`unknown provider for model ${id}`, `model ${id}: not found`, `no model "${id}", sorry`, `no ${id}.`]) expect(clean(m)).toBe(m);
+  });
+
+  test("a key or a name that starts like a model id does not get through", () => {
+    const cases: [string, string][] = [
+      ["claude-a1b2c3d4e5f6a7b8c9d0", "<secret>"],
+      ["claude-0123456789abcdef0123", "<secret>"],
+      ["gpt-Zx81kLmQp0sT7vYbN3cD", "<secret>"],
+      ["gemini-9f8e7d6c-5b4a-3210-9f8e", "<secret>"],
+      ["copilot/claude-q7w8e9r0t1y2u3i4o5p6", "copilot/<secret>"],
+      ["claude-opus-4-5-a1b2c3d4e5f6a7b8", "claude-opus-4-5-<secret>"],
+      ["claude-opus-4-5-20251101-acme", "claude-opus-4-5-20251101-<secret>"],
+      [`claude-${"4-".repeat(20)}4`, `claude-${"4-".repeat(8)}<secret>`],
+      ["claude-4111-1111-1111-1111", "<secret>"],
+      [`claude-${"a1".repeat(60)}`, "<secret>"],
+    ];
+    for (const [key, want] of cases) expect(clean(`bad ${key} here`)).toBe(`bad ${want} here`);
+  });
+
   test("leaves an ordinary error readable", () => {
     for (const m of [
       "dial tcp 127.0.0.1:8317: connect: connection refused",
@@ -143,7 +168,7 @@ describe("clean", () => {
   const pieces = [
     "atoken", "token", "token-", "token=", "token:", "token ", "a", "a-", "a.", "a_", "A1", "a@", "a%40", "%40", "%", "a.ghe", ".ghe.com", "ghe.com.",
     "a:", ":", "::", "a:a", "0:", "1.", "1.1.1.1", "1", "eyJ", "eyJ.", "sk-", "sk-a", "bearer ", "Bearer a", " ", "  a", "'", "\"", "\"/tmp/", "'~/", "~/",
-    "~", "/", "//", "://", "a://", "a://a?", "a://a:1", "/tmp", "/tmp/", "/tmp/ x/", "/tmp/ a b", "/private", "/private/tmp/ ", "file://", "$HOME", "${HOME}/ ",
+    "~", "/", "//", "://", "a://", "a://a?", "a://a:1", "claude-", "claude-a.", "gpt-4-", "copilot/", "/tmp", "/tmp/", "/tmp/ x/", "/tmp/ a b", "/private", "/private/tmp/ ", "file://", "$HOME", "${HOME}/ ",
     "\\ ", "/tmp/\\ ", `${USERS}a b `, "a b.c ", ".local", "a.local", "-a.local/", "password", "passwd: ", "session_", "api_key", "=", "a = ", "\u00e9", "\u{1f600}",
     "\u200b", "\u0000", "<path> a", "<path>",
   ];

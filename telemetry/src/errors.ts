@@ -134,6 +134,24 @@ function assignment(all: string, name: string, sep: string, sign: string, value:
   return sentence ? all : `${name}${sep}<secret>`;
 }
 
+// model ids say what failed, so they stay: vendor, family, then only the words
+// and numbers model ids are made of. From the first other part on it could be an
+// account name or a key, and that goes
+const MODEL_RUN = /(?<![\w+=-])((?:claude|gpt|gemini)-[A-Za-z0-9.-]{1,60})(?![\w+=-])|[A-Za-z0-9_+=-]{20,}/g;
+const MODEL_PART =
+  /^(?:\d{1,2}(?:\.\d{1,2})?[a-z]?|20\d\d|0[1-9]\d\d|1[0-2]\d\d|20[2-4]\d[01]\d[0-3]\d|v\d|haiku|sonnet|opus|fable|instant|latest|mini|nano|turbo|codex|pro|max|flash|lite|preview|exp|thinking|chat|image|audio|live|tts|luna|terra|sol|spark|oss|minimal|low|medium|high|xhigh|fast)$/;
+function modelOrSecret(run: string, model: string | undefined): string {
+  if (!model) return longSecret(run);
+  if (run.length < 20) return run;
+  const dot = /\.+$/.exec(run)?.[0] ?? "";
+  const parts = run.slice(0, run.length - dot.length).split("-");
+  // the family may be a new one: letters only
+  let known = 1;
+  while (known < parts.length && known < 9 && (MODEL_PART.test(parts[known]) || (known === 1 && /^[a-z]{3,8}$/.test(parts[1])))) known++;
+  if (known === parts.length) return run;
+  return (known > 2 ? `${parts.slice(0, known).join("-")}-<secret>` : "<secret>") + dot;
+}
+
 function longSecret(run: string): string {
   const mixed = /[a-z]/.test(run) && /[A-Z]/.test(run);
   return /\d/.test(run) || (run.length >= 32 && mixed) ? "<secret>" : run;
@@ -166,7 +184,7 @@ export function clean(message: string): string {
     .replace(/\b(bearer|basic)\s+[\w.~+/=-]{8,}/gi, "$1 <secret>")
     .replace(/\b(?:(?:sk|pk|rk)[-_]|gh[opusr]_|github_pat_|glpat-|xox[a-z]-|AIza|ya29\.|AKIA|ASIA|GOCSPX-|hv[sb]\.|npm_)[\w.-]{6,}/g, "<secret>")
     .replace(ASSIGNMENT, assignment)
-    .replace(/[A-Za-z0-9_+=-]{20,}/g, longSecret)
+    .replace(MODEL_RUN, modelOrSecret)
     // base64 with slashes: only when it mixes cases and digits, a route does not
     .replace(/[A-Za-z0-9+/=_-]{32,}/g, (s) => (/\d/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s) ? "<secret>" : s))
     .replace(/(?<![\d.])\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?!\.?\d)/g, (ip) => (/^127\.|^0\.0\.0\.0$/.test(ip) ? ip : "<ip>"))
