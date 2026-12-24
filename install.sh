@@ -69,7 +69,7 @@ logbook.min_macos=12.0
 # asset_next: the name of the zip from the release that renames the app; the
 # cascade makes it the asset when it moves to that release
 aybar.release=github
-aybar.version=0.5.1
+aybar.version=0.5.2
 aybar.max_version=0.5
 aybar.repo=https://github.com/tanguc/ay-bar
 aybar.src_name=ay-bar
@@ -77,20 +77,20 @@ aybar.release_base=https://github.com/tanguc/ay-bar/releases/download
 aybar.asset=ay-bar_{version}_darwin_{arch}.zip
 aybar.asset_next=ay-bar_{version}_darwin_{arch}.zip
 aybar.arch=universal
-aybar.sha256.universal=f907f36a6ae623db19194c722913d3391a03fc10747aecd1abb2fa5d4a225588
+aybar.sha256.universal=50ee6696be017daa996f75cd1495c5b0bbe9bae1e44c7174f6c75efac0904298
 aybar.bundle_id=com.tanguc.aybar
 aybar.min_macos=15.0
 
 # ay CLI
 ay.release=github
-ay.version=0.14.0
-ay.max_version=0.14
+ay.version=0.15.0
+ay.max_version=0.15
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
-ay.sha256.aarch64=45184efa922822fb2a318fdcbdde6dcd9c22127a61530dfc282156c3608b7426
-ay.sha256.amd64=cc26ff386acd15b0c04880001740fe8f3eaf8ffbe3114f341ef1bfc99fae85a9
+ay.sha256.aarch64=0d007b311b6d6de62947cd73b2824010b106432f680c141ed8b43e9b9c850be5
+ay.sha256.amd64=95412ead3ae6576fa81963289e2761c56975754c80f2aa989e2076507b948dbe
 ay.min_macos=12.0
 # set by hand when an ay needs a newer gateway: the oldest one it works with
 ay.min_gateway=
