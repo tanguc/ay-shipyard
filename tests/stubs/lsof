@@ -5,6 +5,11 @@ if [ -n "${STUB_LSOF_OUTPUT:-}" ]; then
 	printf '%s\n' "$STUB_LSOF_OUTPUT"
 	exit 0
 fi
+# a connection from the gateway to its provider
+if [ "${STUB_LSOF_CALLS_OUT:-}" = 1 ] && [[ " $* " == *" -a -p "*" -sTCP:ESTABLISHED "* ]]; then
+	printf 'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\ngw 1 u 9u IPv4 0x1 0t0 TCP 192.0.2.1:50000->192.0.2.2:443 (ESTABLISHED)\n'
+	exit 0
+fi
 # the real one, for the port and the processes of a sandbox
 if [ "${STUB_LSOF_LIVE:-}" = 1 ]; then exec /usr/sbin/lsof "$@"; fi
 exit 1

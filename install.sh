@@ -5817,18 +5817,22 @@ gateway_bytes() {
 
 # gateway_idle PID WAIT: nobody uses the gateway. An open Claude Code window keeps
 # its connection for minutes after its last answer, so a connection alone does not
-# count: it does when a byte moves in WAIT seconds or the gateway calls a provider
+# count: it does when a byte moves in WAIT seconds or the gateway calls a provider.
+# Without such a client a call can only be one for the limits ay-bar shows; with
+# those every minute the gateway always has a connection of its own
 gateway_idle() {
 	local pid=$1 clients before after
-	if requests_lately || gateway_calls_out "$pid"; then return 1; fi
-	[ "$2" != 0 ] || return 0
+	if requests_lately; then return 1; fi
 	clients=$(gateway_clients "$pid")
 	[ -n "$clients" ] || return 0
+	if gateway_calls_out "$pid"; then return 1; fi
+	[ "$2" != 0 ] || return 0
 	before=$(gateway_bytes "$clients") || return 1
 	sleep "$2"
-	if requests_lately || gateway_calls_out "$pid"; then return 1; fi
+	if requests_lately; then return 1; fi
 	clients=$(gateway_clients "$pid")
 	[ -n "$clients" ] || return 0
+	if gateway_calls_out "$pid"; then return 1; fi
 	after=$(gateway_bytes "$clients") || return 1
 	# a connection that went is fine, a new one or a moved byte is not
 	[ -z "$(printf '%s\n' "$after" | grep -vxF "$before" || true)" ]

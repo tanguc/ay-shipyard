@@ -126,9 +126,18 @@ describe("a gateway in use", () => {
     talking.kill();
     expect(r.result).toMatchObject({ status: "updated", updated: "ay 0.11.0 0.12.0", reason: "in-use" });
     const quiet = await open("quiet");
+    // an answer that takes long and says nothing for a while
+    r = auto(sb, NEW, { env: { STUB_LSOF_CALLS_OUT: "1" } });
+    expect(r.result).toMatchObject({ status: "busy", waiting: "gateway,bulkhead", reason: "in-use" });
     r = auto(sb, NEW);
     quiet.kill();
     expect(r.result).toMatchObject({ status: "updated", updated: "gateway 0.2.0 0.3.0,bulkhead 0.2.0 0.3.0", waiting: "" });
+  });
+
+  test("a connection to a provider does not count when no client is there, as with limits fetched every minute", () => {
+    const sb = box();
+    install(sb, OLD);
+    expect(auto(sb, NEW, { env: { STUB_LSOF_CALLS_OUT: "1" } }).result).toMatchObject({ status: "updated", waiting: "", reason: "" });
   });
 
   test("one that nobody here can restart is left to ay upgrade", () => {
