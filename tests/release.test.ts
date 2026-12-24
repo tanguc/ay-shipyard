@@ -168,7 +168,7 @@ describe("release mode, whole stack", () => {
     expect(sb.run(inst(sb, manifest(sb))).code).toBe(0);
     mkdirSync(sb.h("Library/Logs/AyBar"), { recursive: true });
     writeFileSync(sb.h("Library/Logs/AyBar/AyBar.log"), "x\n");
-    for (const f of ["settings.json", "status.json"]) writeFileSync(sb.h(`.aybar/${f}`), "{}\n");
+    for (const f of ["settings.json", "status.json", "last-numbers.json"]) writeFileSync(sb.h(`.aybar/${f}`), "{}\n");
     const mine = Bun.spawn(["/bin/sleep", "60"]);
     const theirs = Bun.spawn(["/bin/sleep", "60"]);
     // what ps shows: the installed app, and an ay-bar of another folder (paths may hold spaces)

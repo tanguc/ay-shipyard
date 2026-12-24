@@ -91,10 +91,10 @@ When the gateway was updated and doesn't answer within 20 seconds, the installer
 ## Uninstall
 
 ```sh
-curl -fsSL https://ay.sergentanguc.com/download | bash -s -- uninstall
+ay uninstall
 ```
 
-This stops the gateway and removes the programs and commands the installer added. It keeps your settings, keys and sign-ins, so a later install picks up where you left off. To delete those too, now or after a plain uninstall:
+This stops the gateway and removes the programs and commands the installer added. It keeps your settings, keys and sign-ins, so a later install picks up where you left off. `ay uninstall --purge` deletes those too, for a clean start; it asks first. Without `ay`, or with one before 0.16, the installer does the same:
 
 ```sh
 curl -fsSL https://ay.sergentanguc.com/download | bash -s -- uninstall --purge

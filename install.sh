@@ -83,14 +83,14 @@ aybar.min_macos=15.0
 
 # ay CLI
 ay.release=github
-ay.version=0.15.1
-ay.max_version=0.15
+ay.version=0.16.0
+ay.max_version=0.16
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
-ay.sha256.aarch64=aed73aa9f465d4677a575598e907832f9628ba6e86f134fbcc30cb9d22836bfa
-ay.sha256.amd64=82d34aa7cdd4ffe1b9005c5c749694fc13859f80709af4075a7e6824d605dddb
+ay.sha256.aarch64=46e12685c27306c3884c98e1ca07325e820578159501ced04f9eb18e85ef36d8
+ay.sha256.amd64=332516be3457a816523a5cd2fbc402db580c9d79d2094465eef2c29af4e31ec0
 ay.min_macos=12.0
 # set by hand when an ay needs a newer gateway: the oldest one it works with
 ay.min_gateway=
@@ -6459,7 +6459,7 @@ EOF2
 		"$LB_LOG_DIR/archive-sender.out.log" "$LB_LOG_DIR/archive-sender.err.log"
 	if [ "$PURGE" = 1 ] && [ -n "$(awk -F'\t' -v p="$AYBAR_DIR" '$1 == p' "$dirs")" ]; then
 		# ay-bar's own files, when ~/.aybar was not there before it
-		rm -f "$AYBAR_DIR/settings.json" "$AYBAR_DIR/status.json"
+		rm -f "$AYBAR_DIR/settings.json" "$AYBAR_DIR/status.json" "$AYBAR_DIR/last-numbers.json"
 		safe_rm_rf "$HOME/Library/Logs/AyBar"
 		safe_rm_rf "$HOME/Library/Logs/ay-bar"
 		safe_rm_rf "$AYBAR_DATA/Probe"

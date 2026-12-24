@@ -141,10 +141,10 @@ describe.if(on)("first run", () => {
     if (r.code !== 0) console.error(r.all);
     expect(r.code).toBe(0);
     const flat = r.all.replace(/\s+/g, " ");
-    expect(flat).toContain("ay-claude is now ay-claude-all");
+    expect(flat).toContain("ay-claude is now ay-claude-work, ay-claude-home");
     expect(flat).toContain("ay-codex is now ay-codex-work, ay-codex-home");
     expect(sb.exists(".local/bin/ay-claude")).toBe(false);
-    for (const n of ["claude-all", ...names]) expect(sb.exists(`.local/bin/ay-${n}`)).toBe(true);
+    for (const n of names) expect(sb.exists(`.local/bin/ay-${n}`)).toBe(true);
   });
 
   test.skipIf(old.exitCode !== 0)("an upgrade from the public 0.7.1 says what changed, keeps the prompts off and ends with the command", () => {
