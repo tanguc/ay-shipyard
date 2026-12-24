@@ -67,14 +67,14 @@ aybar.min_macos=15.0
 
 # ay CLI
 ay.release=github
-ay.version=0.13.2
+ay.version=0.14.0
 ay.max_version=0.14
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
-ay.sha256.aarch64=59d86ed92fd67b5a1df6e3454f04ae8acd5f78aac90de54555291d0adc262492
-ay.sha256.amd64=02f06d58e6342a74ac707942add6ef89d26d5c3e32854a7eeb05837d390603e2
+ay.sha256.aarch64=45184efa922822fb2a318fdcbdde6dcd9c22127a61530dfc282156c3608b7426
+ay.sha256.amd64=cc26ff386acd15b0c04880001740fe8f3eaf8ffbe3114f341ef1bfc99fae85a9
 ay.min_macos=12.0
 # set by hand when an ay needs a newer gateway: the oldest one it works with
 ay.min_gateway=
