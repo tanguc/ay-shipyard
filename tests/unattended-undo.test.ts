@@ -1,6 +1,6 @@
 // install --unattended: every way it can go wrong leaves the install that was there
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { diffSnapshots, type Sandbox } from "./helpers";
 import { auto, autoArgs, box, DIR, install, installLog, NEW, OLD, result, setup, start, until, versions, type Versions } from "./unattended";
@@ -80,6 +80,28 @@ describe("cut off", () => {
     expect(result(sb)).toMatchObject({ status: "busy", updated: "", reason: "interrupted" });
     expect(sb.exists(`${DIR}/auto-skip`)).toBe(false);
     await same(sb, before, key);
+  });
+
+  test("a logout during the restart puts the files back and does not blame the version", async () => {
+    const sb = box();
+    install(sb, OLD);
+    const before = files(sb);
+    let r = auto(sb, NEW, { env: { STUB_LAUNCHCTL_FAIL: "logout" } });
+    expect(r.code).toBe(75);
+    expect(r.result).toMatchObject({ status: "busy", updated: "", reason: "signed-out" });
+    expect(sb.exists(`${DIR}/auto-skip`)).toBe(false);
+    expect(diffSnapshots(before, files(sb))).toEqual([]);
+    expect(readdirSync(sb.h(DIR)).filter((f) => f.startsWith("auto-undo"))).toEqual([]);
+    // still signed out: only ay, and no word about ay upgrade
+    r = auto(sb, NEW);
+    expect(r.result).toMatchObject({ status: "updated", updated: "ay 0.11.0 0.12.0", waiting: "gateway,bulkhead", reason: "signed-out" });
+    // the next login starts the old gateway
+    rmSync(join(sb.state, "signed-out"));
+    const plist = readdirSync(sb.h("Library/LaunchAgents")).find((f) => f.includes("ay-gateway"))!;
+    Bun.spawnSync(["launchctl", "bootstrap", "gui/1", sb.h(`Library/LaunchAgents/${plist}`)], { env: sb.env });
+    await until("the old gateway", () => sb.pids().length === 1);
+    r = auto(sb, NEW);
+    expect(r.result).toMatchObject({ status: "updated", updated: "gateway 0.2.0 0.3.0,bulkhead 0.2.0 0.3.0", waiting: "" });
   });
 
   test("after SIGKILL the next automatic run puts everything back first", async () => {

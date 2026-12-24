@@ -44,8 +44,23 @@ stop() {
 
 cmd=${1:-}
 shift || true
+# the logout comes in the middle of the restart and takes the jobs along
+if [ "${STUB_LAUNCHCTL_FAIL:-}" = logout ] && [[ "$cmd" = kickstart || "$cmd" = bootstrap ]] && [ ! -f "$STUB_STATE/signed-out" ]; then
+	touch "$STUB_STATE/signed-out"
+	for f in "$state"/*.plist; do
+		[ -f "$f" ] || continue
+		stop "$(basename "$f" .plist)"
+		rm -f "$f" "${f%.plist}.path"
+	done
+fi
 case "$cmd" in
 print)
+	# the login itself; a test signs out with the file signed-out
+	if [[ "$1" =~ ^gui/[0-9]+$ ]]; then
+		[ ! -f "$STUB_STATE/signed-out" ] || exit 113
+		printf '\tsecurity context = {\n\t\tuid unset\n\t\tasid = 100001\n\t}\n'
+		exit 0
+	fi
 	label=$(label_of_target "$1")
 	stub_log "print $*"
 	if [ -f "$state/$label.plist" ]; then
@@ -61,6 +76,10 @@ bootstrap)
 	plist=$2
 	label=$(plutil -extract Label raw -o - "$plist" 2>/dev/null)
 	stub_log "bootstrap $* label=$label plist_exists=$([ -f "$plist" ] && echo 1 || echo 0)"
+	if [ -f "$STUB_STATE/signed-out" ]; then
+		echo "Bootstrap failed: 125: Domain does not support specified action" >&2
+		exit 125
+	fi
 	if [ "${STUB_LAUNCHCTL_FAIL:-}" = bootstrap ]; then
 		echo "Bootstrap failed: 5: Input/output error" >&2
 		exit 5

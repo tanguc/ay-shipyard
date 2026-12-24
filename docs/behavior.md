@@ -71,7 +71,7 @@ Everything the run can change is copied to `~/.local/share/ay-shipyard/auto-undo
 | `status` | `updated`, `nothing`, `busy` (try again later), `needs-user` (`ay upgrade` can do it), `rolled-back` or `failed` |
 | `updated` | `component old new`, separated by commas |
 | `waiting` | components that have a newer version and were not updated |
-| `reason` | one word: `in-use`, `window-open`, `locked`, `download`, `interrupted`, `not-writable`, `stopped`, `no-service`, `changed-files`, `not-ours`, `port-in-use`, `skipped`, `compat`, `macos`, `health`, `doctor`, `checksum`, `download-invalid`, `undo` or `install` |
+| `reason` | one word: `in-use`, `signed-out`, `window-open`, `locked`, `download`, `interrupted`, `not-writable`, `stopped`, `no-service`, `changed-files`, `not-ours`, `port-in-use`, `skipped`, `compat`, `macos`, `health`, `doctor`, `checksum`, `download-invalid`, `undo` or `install` |
 
 Only one run of the installer works at a time, for each home. A run by hand waits for another one and says so. The lock is a file in the temporary folder of your user with the number and start time of the run, so one that was killed doesn't block the next.
 

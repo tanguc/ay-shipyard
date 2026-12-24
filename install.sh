@@ -5667,6 +5667,13 @@ AUTO_WAITING=""
 AUTO_KEPT=""
 AUTO_ACTIVE=0
 AUTO_BAD=""
+AUTO_SESSION=""
+
+# the login this user has at the screen, nothing after a logout: launchd then has
+# nowhere to start the gateway
+gui_session() {
+	launchctl print "gui/$UID_NUM" </dev/null 2>/dev/null | awk '{ id = "yes" } $1 == "asid" { id = $3; exit } END { if (id != "") print id }' || true
+}
 
 # auto_wait COMPONENTS nothing|busy|needs-user REASON
 auto_wait() {
@@ -5924,7 +5931,8 @@ auto_undo() {
 	fi
 	cp -p "$AUTO_UNDO/state" "$STATE_FILE.tmp.$$" && mv -f "$STATE_FILE.tmp.$$" "$STATE_FILE"
 	cp -p "$AUTO_UNDO/inventory" "$INVENTORY.tmp.$$" && mv -f "$INVENTORY.tmp.$$" "$INVENTORY"
-	if [ -f "$AUTO_UNDO/restarted" ] && inv_get "$plist" >/dev/null; then
+	# without a login the next one starts it
+	if [ -f "$AUTO_UNDO/restarted" ] && inv_get "$plist" >/dev/null && [ -n "$(gui_session)" ]; then
 		if [ "$gw" = 1 ] || ! agent_loaded "$GW_LABEL"; then
 			launchctl_bootout "$GW_LABEL"
 			# launchd can take a moment to let go of the old one
@@ -5935,7 +5943,7 @@ auto_undo() {
 			launchctl kickstart "gui/$UID_NUM/$GW_LABEL" </dev/null >/dev/null 2>&1 || true
 		fi
 		key=$(first_client_key "$GW_CONFIG")
-		if [ -s "$AUTO_UNDO/restarted" ] && ! health_check "$key"; then
+		if [ -s "$AUTO_UNDO/restarted" ] && ! health_check "$key" && [ -n "$(gui_session)" ]; then
 			rc=1
 			err "the previous version does not answer either; see $GW_LOG_DIR"
 		fi
@@ -5994,7 +6002,11 @@ auto_exit() {
 		auto_undo || undone=2
 	fi
 	AUTO_UPDATED=""
-	if [ -n "$AUTO_BAD" ] && [ "$undone" != 0 ] && [ "$code" != 130 ]; then
+	if [ -n "$AUTO_BAD" ] && [ "$(gui_session)" != "$AUTO_SESSION" ]; then
+		# a logout or a shutdown took the gateway away, which says nothing about the
+		# new version
+		AUTO_STATUS=busy AUTO_REASON=signed-out
+	elif [ -n "$AUTO_BAD" ] && [ "$undone" != 0 ] && [ "$code" != 130 ]; then
 		# not again: this version did not work here
 		AUTO_STATUS=rolled-back
 		for c in $(printf '%s' "$COMPONENTS" | tr ',' ' '); do
@@ -6067,6 +6079,7 @@ cmd_unattended() {
 	detect_platform
 	resolve_components
 	DEFAULTED=0
+	AUTO_SESSION=$(gui_session)
 	COMPONENTS=$(auto_newer "$COMPONENTS")
 	AUTO_GW=""
 	for c in gateway bulkhead logbook; do contains_word "$COMPONENTS" "$c" && AUTO_GW="${AUTO_GW:+$AUTO_GW,}$c"; done
@@ -6083,7 +6096,7 @@ cmd_unattended() {
 				NO_SERVICE=1
 				! port_busy || auto_drop_gateway needs-user no-service
 			elif ! agent_loaded "$GW_LABEL"; then
-				auto_drop_gateway needs-user stopped
+				if [ -n "$AUTO_SESSION" ]; then auto_drop_gateway needs-user stopped; else auto_drop_gateway busy signed-out; fi
 			else
 				pid=$(launchd_field "$GW_LABEL" pid)
 				# a first look, so a gateway in use costs no download
