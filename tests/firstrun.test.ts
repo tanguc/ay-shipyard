@@ -117,6 +117,36 @@ describe.if(on)("first run", () => {
 
   // a clone without tags does not have it
   const old = Bun.spawnSync(["git", "show", "v0.7.1:install.sh"], { cwd: ROOT });
+  test("an upgrade with two accounts names what replaces each old command", () => {
+    const sb = box();
+    const first = sb.run([...args(sb, { ay: "0.10.0" }), "--yes", "--no-claude-code"]);
+    if (first.code !== 0) console.error(first.all);
+    expect(first.code).toBe(0);
+    const cfg = ".config/ay/config.yaml";
+    const names = ["claude-work", "claude-home", "codex-work", "codex-home"];
+    const account = (n: string) => `  ${n}:\n    provider: ${n.split("-")[0]}\n    gateway: main\n    email: ${n}@acme.example\n`;
+    const profile = (n: string) => `  ${n}:\n    account: ${n}\n    ${n.startsWith("claude") ? "account_models: true" : "model: gpt-6-luna"}\n`;
+    writeFileSync(
+      sb.h(cfg),
+      sb.read(cfg).replace("version: 1\n", "version: 1\ndefault: claude-work\n").replace("profiles:\n", `accounts:\n${names.map(account).join("")}profiles:\n`) + names.map(profile).join(""),
+    );
+    for (const n of names) {
+      writeFileSync(sb.h(`.ay-gateway/${n.split("-")[0]}-${n}@acme.example.json`), `{"type":"${n.split("-")[0]}","email":"${n}@acme.example","access_token":"a","refresh_token":"r"}`, { mode: 0o600 });
+    }
+    for (const n of ["claude", "codex"]) {
+      rmSync(sb.h(`.local/bin/ay-${n}`), { force: true });
+      symlinkSync("ay", sb.h(`.local/bin/ay-${n}`));
+    }
+    const r = sb.run([...args(sb, { gateway: "0.3.0" }), "--yes", "--no-claude-code"]);
+    if (r.code !== 0) console.error(r.all);
+    expect(r.code).toBe(0);
+    const flat = r.all.replace(/\s+/g, " ");
+    expect(flat).toContain("ay-claude is now ay-claude-all");
+    expect(flat).toContain("ay-codex is now ay-codex-work, ay-codex-home");
+    expect(sb.exists(".local/bin/ay-claude")).toBe(false);
+    for (const n of ["claude-all", ...names]) expect(sb.exists(`.local/bin/ay-${n}`)).toBe(true);
+  });
+
   test.skipIf(old.exitCode !== 0)("an upgrade from the public 0.7.1 says what changed, keeps the prompts off and ends with the command", () => {
     const sb = box();
     const script = join(sb.root, "install-0.7.1.sh");

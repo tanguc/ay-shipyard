@@ -22,7 +22,7 @@ class Component extends DCLogic {
   renderVals() {
     const plans = [['Codex', 'Work', '88%'], ['Codex', 'Personal', '31%'], ['Copilot', 'Work', '72%'], ['Claude', 'Work', '64%'], ['Claude', 'Personal', '97%']];
     const { i: cur, out, from } = this.state;
-    // ay-claude can use both Claude accounts; every other command stays on one
+    // ay-claude-all uses both Claude accounts; every other command stays on one
     const claude = [3, 4].filter((i) => !out.includes(i));
     const pooled = plans[cur][0] === 'Claude';
     const other = claude.find((i) => i !== cur);
@@ -57,9 +57,9 @@ class Component extends DCLogic {
       wk,
       cable: line(0), shade: line(9), plug: `M${x} 166V192`,
       by: full(cur),
-      cmd: pooled ? 'ay-claude' : `ay-${plans[cur][0]}-${plans[cur][1]}`.toLowerCase(),
+      cmd: pooled ? 'ay-claude-all' : `ay-${plans[cur][0]}-${plans[cur][1]}`.toLowerCase(),
       story: !pooled ? 'only. This command never switches.' : from === null ? 'is answering.' : 'took over.',
-      actLabel: !pooled ? 'Try ay-claude' : other === undefined ? 'Refill the accounts' : 'Use it up',
+      actLabel: !pooled ? 'Try ay-claude-all' : other === undefined ? 'Refill the accounts' : 'Use it up',
       act: () => !pooled ? this.go(claude[0]) : other === undefined ? this.setState({ out: [], from: null }) : this.go(other, { out: [...out, cur], from: cur }),
       plans: plans.map((p, i) => ({ id: `${p[0]}-${p[1]}`, name: p[0], who: p[1], left: out.includes(i) ? '0%' : p[2], out: out.includes(i), ring: out.includes(i) ? '#2e2420' : i === cur ? '#ff6a45' : '#7d675d', on: i === this.state.i, pick: () => this.go(i) })),
       sel: { ...rows[this.state.acc], fiveBlocks: blocks(rows[this.state.acc].five), weekBlocks: blocks(rows[this.state.acc].week) },

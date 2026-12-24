@@ -4498,8 +4498,9 @@ apply_ay_links() {
 	if [ "$rc" != 0 ]; then
 		warn "ay links exited $rc; the ay-* commands may be missing, run ay links to try again"
 	fi
-	# commands an older ay made under another name
-	out=$(printf '%s\n' "$out" | sed -n 's/^removed \(ay-[^ ]*\) (now \(ay-[^ ]*\))$/\1 is now \2/p')
+	# commands an older ay made under another name; several accounts can take
+	# the place of one command: (now ay-codex-work, ay-codex-home)
+	out=$(printf '%s\n' "$out" | sed -n 's/^removed \(ay-[^ ]*\) (now \(ay-[^ )]*\(, ay-[^ )]*\)*\))$/\1 is now \2/p')
 	while IFS= read -r f; do
 		[ -z "$f" ] || notice "$f"
 	done <<-EOF
