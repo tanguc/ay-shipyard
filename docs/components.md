@@ -10,7 +10,7 @@
 | install ID | with telemetry on | `~/.config/ay/install-id` (mode 0600), a random UUID sent with the install statistics (see [Telemetry](../README.md#telemetry)); removed by `uninstall` |
 | telemetry switch | with `--no-telemetry` | `~/.config/ay/no-telemetry` (mode 0600): while it exists neither the installer nor `ay` sends statistics or error reports; removed by `uninstall` |
 | ay-bar | `ay-bar` | `/Applications/ay-bar.app`, or `~/Applications/ay-bar.app` (see [sudo](behavior.md#sudo)) |
-| client key for ay-bar | with `gateway` and `ay-bar` | `~/.config/aybar/gateway.json` (see [keys.md](keys.md)) |
+| client key for ay-bar | with `gateway` and `ay-bar` | `~/.config/aybar/gateway.json`, and an entry in the gateway config (see [keys.md](keys.md#ay-bars-key)) |
 
 ## Release mode and build mode
 
@@ -55,6 +55,8 @@ After installing ay the installer runs `ay links` as you, which puts one `ay-<pr
 ## ay-bar
 
 The app was called AyBar.app before. When ay-shipyard installed that one, the next run puts `ay-bar.app` in the same folder, and once everything else is in place it quits the old app, opens ay-bar if the old one was running (it takes over the login item), and deletes the old app. Settings stay: both names use `~/.aybar` and `~/.config/aybar`. An `AyBar.app` that ay-shipyard didn't install is never touched, the run only says it is there. One it did install but that changed since stays too, unless you pass `--force`.
+
+ay-bar 0.7 needs ay-gateway 0.9 or later. It is updated after the gateway answers, and when the gateway stays older, for example with `--components ay-bar`, ay-bar stays as it is and the run says so.
 
 An update quits a running ay-bar and opens it again. Only the copy at the installed path is quit, never one running from somewhere else. `--components aybar` still works as the old name.
 

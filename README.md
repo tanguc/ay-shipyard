@@ -58,7 +58,7 @@ bash install.sh
 | [ay-gateway](https://github.com/tanguc/ay-gateway) | holds your accounts and passes requests to them; runs in the background on `127.0.0.1:8317` | macOS 12 |
 | [ay-bulkhead](https://github.com/tanguc/ay-bulkhead) | gateway plugin that keeps the accounts apart. `ay login` turns it on with the first account | macOS 12 |
 | [ay](https://github.com/tanguc/ay) | the command you type | macOS 12 |
-| [ay-bar](https://github.com/tanguc/ay-bar) | menu bar app | macOS 15, skipped on an older one |
+| [ay-bar](https://github.com/tanguc/ay-bar) | menu bar app for limits, usage and costs, which it asks the gateway for | macOS 15, skipped on an older one |
 | [ay-logbook](https://github.com/tanguc/ay-logbook) | archives every request and response. Only when you ask for it | macOS 12 |
 | Claude Code | installed or updated if you agree, never removed | macOS 13 |
 
@@ -87,6 +87,8 @@ An upgrade keeps what you had: `ay` before 0.10 always skipped the prompts, so t
 Run the install command again. Settings and accounts stay, and nothing is downloaded when everything is current. If you installed only some components, pass the same `--components`, or you get the others too.
 
 When the gateway was updated and doesn't answer within 20 seconds, the installer puts the previous version back.
+
+Coming from gateway 0.8, ay-bar gets a [client key of its own](docs/keys.md#ay-bars-key), which may see the usage of every account. If you have the logbook, the [usage from before](docs/behavior.md#usage-from-before-an-upgrade) is added to the gateway once.
 
 ## Uninstall
 

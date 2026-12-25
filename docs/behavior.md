@@ -50,7 +50,13 @@ A second run with nothing new downloads nothing, restarts nothing, rewrites noth
 
 ## Upgrades
 
-A new binary is copied to a temp file in the target directory and renamed over the old one. The previous version is kept in `~/.local/share/ay-shipyard/backups/prev/`. The gateway is restarted (`launchctl kickstart -k`) and must answer `GET /v1/models` with the client key within 20 seconds. If it doesn't, every file the run replaced or added is restored, the state file goes back to what it was, the gateway is restarted again and the run exits 1.
+A new binary is copied to a temp file in the target directory and renamed over the old one. The previous version is kept in `~/.local/share/ay-shipyard/backups/prev/`. The gateway is restarted (`launchctl kickstart -k`) and must answer `GET /v1/models` with the client key within 20 seconds. If it doesn't, every file the run replaced or added is restored, the state file goes back to what it was, the gateway is restarted again and the run exits 1. ay-bar is updated only after the gateway answers.
+
+### Usage from before an upgrade
+
+ay-bar 0.7 shows the usage the gateway counted. With the logbook installed, the first upgrade to gateway 0.9.1 or later also adds what is in `~/.local/share/llm-archive/usage`, so the days before stay in ay-bar, with their cost. It runs `ay-gateway usage import --fill-cost` with all files, once. Coming from 0.9.0 it runs `--replace` first, because 0.9.0 counted cached tokens of OpenAI-style providers twice. If you imported with `--keep-unknown` back then, run `--replace` yourself with that option.
+
+An import that fails or takes longer than 5 minutes doesn't stop the upgrade. The run prints the command, and the next run tries again. Repeating it counts nothing twice.
 
 ## Automatic updates
 
@@ -58,7 +64,7 @@ A new binary is copied to a temp file in the target directory and renamed over t
 
 - `ay` is replaced at any time. Open sessions keep the old file.
 - The gateway and its plugins change together, and only when nobody uses the gateway: no request in its log for 10 minutes, and either no program connected to it other than ay-bar, or no open connection from the gateway to a provider and no byte moved in 60 seconds on the connections to it. The last rule is there because an open Claude Code window can keep its connection for minutes after its last answer. Lists that tools fetch by themselves (models, usage limits, the management API) and the connections of ay-bar don't count. It looks before the download, before the first change and right before the restart.
-- An `ay` that needs a newer gateway (`ay.min_gateway` in the manifest) waits with it.
+- An `ay` that needs a newer gateway (`ay.min_gateway` in the manifest) waits with it, and so does an ay-bar (`aybar.min_gateway`).
 - ay-bar waits with the gateway, and while its window or panel is open. It opens again behind your other windows. In a folder you can't write to it stays as it is.
 
 Everything the run can change is copied to `~/.local/share/ay-shipyard/auto-undo` first. When the new gateway doesn't answer, or `ay doctor` passed before and fails after, everything goes back and the versions go to `~/.local/share/ay-shipyard/auto-skip`, one `component version` per line, and aren't tried again. A gateway and its plugins are tried again as soon as one of them has a newer version. A run that is stopped puts everything back too. After a run that was killed, the next `install`, `uninstall` or `restore` does that before anything else.
@@ -148,7 +154,7 @@ Uninstall stops the agents, removes every file in the state manifest (newest fir
 - A file changed since install is kept and reported, and the state manifest stays so a later `uninstall --force` can finish. A recorded `ay-*` link that is no longer a link to `ay` counts as changed.
 - When the `ay` it removes is the one it installed, the `ay-*` links `ay login` made after the install go too: symlinks in the bin dir whose target is `ay` (or the path of that `ay`). Regular files and links to anything else stay.
 - ay-bar is quit before its app is removed, only when it runs from the installed path. An `AyBar.app` from an earlier ay-shipyard is removed the same way.
-- Configs, the management key file and the auth dir are kept unless `--purge`. The copy of the client key in `~/.config/aybar/gateway.json` goes, unless you edited it. `~/.local/share/ay-shipyard/kept.tsv` lists what stayed, so a later install, or `uninstall --purge` on its own, still knows ay-shipyard made it. A kept gateway config still starts with the `# written by ay-shipyard` header, so a later install reuses it, with the same client key.
+- Configs, the management key file and the auth dir are kept unless `--purge`. ay-bar's client key goes from the gateway config, and `~/.config/aybar/gateway.json` with it, unless you edited that file. `~/.local/share/ay-shipyard/kept.tsv` lists what stayed, so a later install, or `uninstall --purge` on its own, still knows ay-shipyard made it. A kept gateway config still starts with the `# written by ay-shipyard` header, so a later install reuses it, with the same client key.
 - `--purge` deletes only what ay-shipyard created: an auth dir that existed before, or a config that was yours before `--adopt`, is left in place and reported. It takes ay-bar's own `settings.json`, `status.json`, `last-numbers.json` and its logs (`~/Library/Logs/AyBar`, `~/Library/Logs/ay-bar`) too when the installer created `~/.aybar`, and with them `~/Library/Application Support/AyBar/Probe` and the preferences (`defaults delete com.tanguc.aybar`). When the installer installed `ay`, `~/Library/Caches/ay` and `~/.config/ay/report-state.json` go, the notes `ay` keeps about its own errors and the reports it sent. The gateway's shadow copies of the plugins go as well. A plain uninstall keeps all of these; what `--purge` leaves is listed.
 - Service logs the agents wrote are removed; other files in the log directories are kept unless `--purge`.
 - Claude Code is never removed, whoever installed it.

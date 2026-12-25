@@ -4,7 +4,7 @@
 install.sh [install|uninstall|restore|status|doctor] [options]
 ```
 
-`install` is the default. `restore` removes the new install and brings back the setup that `--replace-old` moved away (asks, or `--yes`). `status` lists what is installed and the state of each recorded LaunchAgent. `doctor` runs read-only checks: versions, Claude Code (a missing or old one is a warning), PATH, LaunchAgents loaded, the gateway answering `/v1/models` with the client key, the management key file and the management API, plugin signatures, quarantine flags not approved yet, files that changed since install (a changed config is a warning, any other file a failure). Neither `status` nor `doctor` writes anything, not even the log.
+`install` is the default. `restore` removes the new install and brings back the setup that `--replace-old` moved away (asks, or `--yes`). `status` lists what is installed and the state of each recorded LaunchAgent. `doctor` runs read-only checks: versions, Claude Code (a missing or old one is a warning), PATH, LaunchAgents loaded, the gateway answering `/v1/models` with the client key, the management key file and the management API, ay-bar's client key and what usage it sees, plugin signatures, quarantine flags not approved yet, files that changed since install (a changed config is a warning, any other file a failure). Neither `status` nor `doctor` writes anything, not even the log.
 
 | Flag | Effect |
 | --- | --- |
@@ -19,6 +19,7 @@ install.sh [install|uninstall|restore|status|doctor] [options]
 | `--logbook-receiver H` | `user@IP` of the logbook receiver; adds the logbook to the default components |
 | `--ask-permissions` | write `skip_permissions: false` into a new ay config, so Claude Code uses its own permission mode; without this flag it runs commands and edits files without asking (see [Permissions](components.md#permissions)) |
 | `--new-management-key` | make a new management key when its file is gone (see [keys.md](keys.md)) |
+| `--new-ay-bar-key` | give ay-bar a new client key of its own, also in place of a `gateway.json` you wrote (see [keys.md](keys.md#ay-bars-key)) |
 | `--dry-run` | print every action and change nothing: no download, no build, no file, no log, no launchctl call that changes state |
 | `--yes` | never prompt (no sign-in question either); installs or updates Claude Code when needed; confirms `--purge`; adds the PATH block like any install, turns the permission prompts off like any install and never agrees to sudo |
 | `--no-modify-rc` | don't add `~/.local/bin` to your shell's startup files; print the line instead (see [PATH](behavior.md#path-and-shell-functions)) |
@@ -49,6 +50,7 @@ Exit codes: 0 done, 1 failed while changing things (the state manifest lists wha
 | `AY_SHIPYARD_HEALTH_TIMEOUT` | `20` | seconds to wait for the gateway to answer `/v1/models` |
 | `AY_SHIPYARD_LOCK_WAIT` | `180` | seconds a run waits for another one to finish |
 | `AY_SHIPYARD_IDLE_WAIT` | `60` | seconds `--unattended` watches open connections before it restarts the gateway |
+| `AY_SHIPYARD_IMPORT_LIMIT` | `300` | seconds one import of Logbook's usage files may take (see [behavior.md](behavior.md#usage-from-before-an-upgrade)) |
 | `AY_SHIPYARD_MCP_LIMIT` | `60` | seconds `ay mcp uninstall` may take during an uninstall |
 | `AY_SHIPYARD_APPLICATIONS_DIR` | `/Applications` | where ay-bar goes when writable |
 | `AY_SHIPYARD_LABEL_PREFIX` | `com.tanguc.` | LaunchAgent label prefix of a fresh install |

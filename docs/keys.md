@@ -1,6 +1,6 @@
 # Keys
 
-The installer generates two keys on your Mac with `openssl`. Neither is printed, logged or sent off your Mac, and every file that holds one is mode 0600.
+The installer generates its keys on your Mac with `openssl`: a client key for your programs, one for ay-bar and the management key. None is printed, logged or sent off your Mac, and every file that holds one is mode 0600.
 
 ## Client key
 
@@ -11,7 +11,26 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:8317
 export ANTHROPIC_AUTH_TOKEN=<the key>
 ```
 
-When both the gateway and ay-bar are installed, the installer also writes it to `~/.config/aybar/gateway.json` as `{"api_key":"<the key>"}`, so ay-bar can read Claude's limits through the gateway. Pick Gateway as Claude's data source in ay-bar's settings to use it, and set the address there if you changed the port. A file that exists already is left alone, and one you delete is not written again. `uninstall` removes the file, unless you edited it.
+It is the first key in that list, and stays the first.
+
+## ay-bar's key
+
+ay-bar reads limits, usage and costs from the gateway with a client key of its own. The installer makes it when both are installed: a second entry under `access.api-keys`, and a copy in `~/.config/aybar/gateway.json` (mode 0600) as `{"api_key":"<the key>"}`. If you changed the port, set the address in ay-bar's settings.
+
+From gateway 0.9 on a client key sees only its own usage. ay-bar's key gets usage access `all`, so ay-bar can show every account. The first key never gets that, because all your programs use it. When the installer can't give the access, for example with `--no-service`, it prints the command to run while the gateway is up. Its form is:
+
+```sh
+AY_GATEWAY_MANAGEMENT_KEY=$(cat ~/.config/ay/main.management-key) ~/.local/bin/ay-gateway usage access --fingerprint <fingerprint> --index 1 all
+```
+
+`ay-gateway usage access` without the rest lists the keys with their fingerprints. The next run of the installer tries again as well. Access you take back stays taken back.
+
+- Installs made before ay-bar had its own key hold the first key in `gateway.json`. An upgrade replaces it.
+- A `gateway.json` you wrote or changed is left alone, and the run says once what ay-bar can't see with it. One you delete is not written again.
+- A gateway config you adopted is left alone too, and ay-bar gets its first key.
+- `install.sh --new-ay-bar-key` makes a new key in all of these cases. It replaces the file, keeps yours as a backup that `uninstall` puts back, and removes the key the installer made before.
+
+`install.sh doctor` checks that the gateway takes the key and what it can see, and prints the command that repairs it. `uninstall` takes the key out of the gateway config and removes the file, unless you edited the file.
 
 ## Management key
 

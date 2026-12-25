@@ -13,6 +13,8 @@ Inside the manifest, the state file and the statistics, ay-bar has its old name 
 
   `<component>.max_version` is the newest `MAJOR.MINOR` this installer was tested with. The cascade takes every patch release up to it and leaves out anything newer with a warning, because the suite installs stand-ins and can't tell that a real new version needs a newer installer. When a component releases a new minor version, check that `install.sh` can install it and raise the value in the same commit as any change it needs.
 
+  `<component>.min_gateway` is the oldest gateway a component works with, from version `<component>.min_gateway_since` on (every version when that key is missing). The cascade keeps such a release back while the manifest's gateway is older, and the installer doesn't put it next to an older one.
+
 The macOS suite takes about 3 minutes plus setup and runs only for pushes that cut a release and for cascade runs that changed the manifest; everything else runs on `ubuntu-latest`. The suite can't move to Linux: it runs `/bin/bash` 3.2 and needs `plutil`, `ditto`, `xattr`, `zipinfo`, `script` and Mach-O fixtures.
 
 `bun .github/scripts/manifest.ts sync` copies `manifest.txt` into `install.sh` after a hand edit.
