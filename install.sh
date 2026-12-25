@@ -4201,6 +4201,7 @@ apply_gateway() {
 	if [ "$DRY_RUN" != 1 ] && [ "$(inv_field "$GW_LOG_DIR" 4 || true)" = created ]; then
 		chmod 700 "$GW_LOG_DIR"
 	fi
+	plan_usage_import
 	state_set gateway.version "$GW_TARGET_VERSION"
 	state_set gateway.base_version "$GW_BASE_VERSION"
 	state_set gateway.source "$GW_SOURCE"
@@ -4964,7 +4965,7 @@ gateway_usage() {
 	return "$rc"
 }
 
-# the start of a command that reaches our gateway: usage_command access
+# the start of a command that reaches our gateway: usage_command import|access
 usage_command() {
 	printf "AY_GATEWAY_MANAGEMENT_KEY=\$(cat %s) %s usage %s" "$(short_path "$MGMT_KEY_FILE")" "$(short_path "$BIN_DIR/ay-gateway")" "$1"
 	[ "$PORT" = 8317 ] || printf ' --url http://127.0.0.1:%s' "$PORT"
@@ -5050,6 +5051,67 @@ remove_aybar_client_key() {
 	else
 		keep_note "ay-bar's client key in $GW_CONFIG (could not remove it)"
 	fi
+}
+
+# --- usage from before the gateway counted it --------------------------------
+
+# ay-bar 0.7 shows what the gateway counted, and Logbook's files have the days before
+# that. pending: they are still to be added. replace: 0.9.0 was here, which counted
+# cached tokens twice in an import. done: nothing to do
+plan_usage_import() {
+	local was
+	was=$(state_get usage_import)
+	[ "$was" != "done" ] || return 0
+	case "$(state_get gateway.version)" in 0.9.0 | 0.9.0-*) was=replace ;; esac
+	state_set usage_import "${was:-pending}"
+}
+
+import_usage() {
+	local mode dir f n limit=${AY_SHIPYARD_IMPORT_LIMIT:-300} ok=1 cmd
+	local files=()
+	contains_word "$INSTALLED_COMPONENTS" logbook && contains_word "$INSTALLED_COMPONENTS" gateway || return 0
+	mode=$(state_get usage_import)
+	dir="$LB_DATA/usage"
+	for f in "$dir"/*.jsonl; do
+		[ ! -s "$f" ] || files[${#files[@]}]=$f
+	done
+	if [ "$DRY_RUN" = 1 ]; then
+		if [ "$mode" != "done" ] && [ ${#files[@]} -gt 0 ] && version_ge "${GW_BASE_VERSION:-$(state_get gateway.version)}" 0.9.1; then
+			dry "add the usage in $dir to the gateway"
+		fi
+		return 0
+	fi
+	case "$mode" in pending | replace) ;; *) return 0 ;; esac
+	# the import of 0.9.0 is the one with the mistake
+	version_ge "$(state_get gateway.version)" 0.9.1 || return 0
+	if [ ${#files[@]} = 0 ]; then
+		state_set usage_import "done"
+		return 0
+	fi
+	step "install logbook"
+	pend gateway "adding the usage from before..."
+	if ! gateway_answers; then
+		ok=0
+	elif [ "$mode" = replace ] && ! gateway_usage "$limit" import --replace "${files[@]}"; then
+		ok=0
+	elif ! gateway_usage "$limit" import --fill-cost "${files[@]}"; then
+		ok=0
+	elif grep -q '^0 imported' "$TMP_ROOT/usage.out" && grep -q '^0 gave' "$TMP_ROOT/usage.out" && ! grep -q '^0 are of' "$TMP_ROOT/usage.out"; then
+		# right after a start the gateway may not know its accounts yet
+		sleep 3
+		gateway_usage "$limit" import --fill-cost "${files[@]}" || ok=0
+	fi
+	if [ "$ok" = 1 ]; then
+		state_set usage_import "done"
+		n=$(awk '$2 == "imported," || $2 == "gave" { n += $1 } END { print n + 0 }' "$TMP_ROOT/usage.out")
+		CHANGES=$((CHANGES + 1))
+		say "added $n request(s) from Logbook's files to the usage of the gateway"
+		return 0
+	fi
+	cmd="$(usage_command import)"
+	f="$(short_path "$dir")/*.jsonl"
+	if [ "$mode" = replace ]; then cmd="$cmd --replace $f && $cmd --fill-cost $f"; else cmd="$cmd --fill-cost $f"; fi
+	notice "the usage from before the gateway counted it is not in ay-bar yet. While the gateway runs, run the installer again or: $cmd"
 }
 
 # ay-bar keeps the gateway management key in ~/.aybar/credentials.json, one flat
@@ -5743,6 +5805,7 @@ cmd_install() {
 	apply_aybar_key
 	apply_aybar_client_key
 	finish_aybar
+	import_usage
 	component_items "$was"
 	old_done
 	apply_path
@@ -6559,6 +6622,7 @@ cmd_unattended() {
 	finish_aybar
 	auto_reopen "$AUTO_UNDO.done"
 	rm -rf "$AUTO_UNDO.done"
+	import_usage
 	STEP="done"
 	auto_end updated "$AUTO_REASON"
 }

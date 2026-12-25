@@ -427,3 +427,65 @@ describe("doctor", () => {
     expect(sb.run(["doctor"]).code).toBe(0);
   });
 });
+
+describe("usage from before the gateway counted it", () => {
+  const line = '{"v":1,"id":"a"}\n';
+  function before(sb: Sandbox, gateway: string) {
+    const r = install(sb, { gateway, aybar: "0.6.1", logbook: gateway }, ["--logbook-receiver", "acme@192.0.2.1"]);
+    if (r.code !== 0) throw new Error(r.all);
+    writeFileSync(sb.h(`${USAGE}/usage-2026-12-01.jsonl`), line + line);
+    writeFileSync(sb.h(`${USAGE}/usage-2026-12-02.jsonl`), line);
+    sb.clearCalls();
+  }
+  const NEW: Versions = { gateway: "0.10.0", aybar: "0.7.0", logbook: "0.10.0" };
+  const imports = (sb: Sandbox) => usageCalls(sb, "import").map((l) => l.split("\t")[2].replace(/--url \S+ /, "").replaceAll(sb.h(USAGE) + "/", ""));
+  const DAYS = "usage-2026-12-01.jsonl usage-2026-12-02.jsonl";
+
+  test("from 0.8 it is added once, with its cost", () => {
+    const sb = box();
+    before(sb, "0.8.0");
+    const r = install(sb, NEW);
+    expect(r.code).toBe(0);
+    expect(imports(sb)).toEqual([`import --fill-cost ${DAYS}`]);
+    expect(r.out).toContain("added 3 request(s) from Logbook's files");
+    expect(install(sb, NEW).out).toContain("nothing to do");
+    expect(imports(sb)).toHaveLength(1);
+  });
+
+  test("from 0.9.0 an earlier import is corrected first", () => {
+    const sb = box();
+    before(sb, "0.9.0");
+    expect(install(sb, NEW).code).toBe(0);
+    expect(imports(sb)).toEqual([`import --replace ${DAYS}`, `import --fill-cost ${DAYS}`]);
+  });
+
+  test("when it fails the upgrade goes on, says the command, and the next run tries again", () => {
+    const sb = box();
+    before(sb, "0.9.0");
+    const r = install(sb, NEW, [], { FAKE_USAGE_FAILS: "import" });
+    expect(r.code).toBe(0);
+    expect(sb.read(STATE)).toContain("gateway.version=0.10.0");
+    const cmd = r.out.match(/run the installer again or: (.*import.*)/)![1];
+    sb.clearCalls();
+    expect(Bun.spawnSync(["/bin/sh", "-c", cmd], { env: sb.env }).exitCode).toBe(0);
+    expect(imports(sb)).toEqual([`import --replace ${DAYS}`, `import --fill-cost ${DAYS}`]);
+    sb.clearCalls();
+    expect(install(sb, NEW).code).toBe(0);
+    expect(imports(sb)).toHaveLength(2);
+  });
+
+  test("an automatic update adds it too", () => {
+    const sb = box();
+    before(sb, "0.8.0");
+    const r = sb.run(["install", "--unattended", "--no-telemetry", ...args(sb, NEW)]);
+    expect(r.code).toBe(0);
+    expect(imports(sb)).toEqual([`import --fill-cost ${DAYS}`]);
+  });
+
+  test("without Logbook nothing is imported", () => {
+    const sb = box();
+    expect(install(sb, BEFORE).code).toBe(0);
+    expect(install(sb, NOW).code).toBe(0);
+    expect(imports(sb)).toEqual([]);
+  });
+});
