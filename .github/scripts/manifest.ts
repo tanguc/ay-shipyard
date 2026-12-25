@@ -174,6 +174,13 @@ export function tooNew(text: string, comp: string, version: string): boolean {
   return cmpVersion(version.split(/[.-]/).slice(0, 2).join("."), max) > 0;
 }
 
+// the oldest gateway this version works with, "" when any will do. min_gateway_since
+// says from which version on that holds
+export function minGateway(text: string, comp: string, version: string): string {
+  const min = get(text, `${comp}.min_gateway`);
+  return min && cmpVersion(version, get(text, `${comp}.min_gateway_since`)) >= 0 ? min : "";
+}
+
 type Found = { comp: string; version: string; shas: Record<string, string>; gateway?: string; asset?: string };
 
 export type CascadeResult = { text: string; changes: string[]; warnings: string[] };
@@ -259,6 +266,13 @@ export async function cascade(text: string, src: Source): Promise<CascadeResult>
     if (f && f.gateway !== target) {
       warnings.push(`${p}: ${f.version} is built for gateway ${f.gateway}, the manifest gateway is ${target}; kept as is`);
       found.delete(p);
+    }
+  }
+  for (const [comp, f] of found) {
+    const min = minGateway(text, comp, f.version);
+    if (min && cmpVersion(target, min) < 0) {
+      warnings.push(`${comp}: ${f.version} needs gateway ${min}, the manifest gateway is ${target}; kept as is`);
+      found.delete(comp);
     }
   }
 

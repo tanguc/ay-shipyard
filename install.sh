@@ -82,6 +82,9 @@ aybar.arch=universal
 aybar.sha256.universal=d1a874b998532d58a5fb2be156870cdc886b8cc082dbef30dbfea57d47a95d16
 aybar.bundle_id=com.tanguc.aybar
 aybar.min_macos=15.0
+# set by hand: ay-bar from min_gateway_since on needs this gateway or a later one
+aybar.min_gateway=0.9.0
+aybar.min_gateway_since=0.7.0
 
 # ay CLI
 ay.release=github
@@ -2248,6 +2251,28 @@ aybar_dest() {
 	AYBAR_DEST=$dest
 }
 
+# the oldest gateway that ay-bar VERSION works with, nothing when any will do
+aybar_min_gateway() {
+	local min
+	min=$(mf_get aybar.min_gateway)
+	[ -n "$min" ] && version_ge "$1" "$(mf_get aybar.min_gateway_since)" || return 0
+	printf '%s' "$min"
+}
+
+# true when ay-bar VERSION would run against a gateway of ours that is too old for it
+aybar_too_new() {
+	local min gw
+	min=$(aybar_min_gateway "$1")
+	if contains_word "$COMPONENTS" gateway; then
+		gw=$GW_BASE_VERSION
+	elif contains_word "$AUTO_GW" gateway; then
+		gw=$(mf_get gateway.version)
+	else
+		gw=$(state_get gateway.version)
+	fi
+	[ -n "$min" ] && [ -n "$gw" ] && ! version_ge "$gw" "$min"
+}
+
 plan_aybar() {
 	local src
 	check_macos aybar || return 0
@@ -2283,6 +2308,11 @@ plan_aybar() {
 	fi
 	if [ "$ADOPT" = 0 ] && [ -e "$AYBAR_DEST" ] && ! inv_get "$AYBAR_DEST" >/dev/null && ! old_moves "$AYBAR_DEST"; then
 		notice "$AYBAR_DEST was not installed by ay-shipyard and stays as it is (--replace-old replaces it)"
+		SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
+		return 0
+	fi
+	if [ "$MODE_aybar" = release ] && [ "$FETCH_aybar" = 1 ] && aybar_too_new "$TARGET_aybar"; then
+		notice "skipping ay-bar $TARGET_aybar: it needs ay-gateway $(aybar_min_gateway "$TARGET_aybar") or later; add gateway to --components to update both"
 		SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
 		return 0
 	fi
@@ -2333,6 +2363,9 @@ $CONFLICTS    nothing was changed. --adopt takes them over (after a backup), --f
 		contains_word "$INSTALLED_COMPONENTS" "$c" || INSTALLED_COMPONENTS="${INSTALLED_COMPONENTS:+$INSTALLED_COMPONENTS,}$c"
 	done
 }
+
+# the gateway parts an automatic update still means to change
+AUTO_GW=""
 
 # --- fetch and build (into the temp dir only) -------------------------------
 
@@ -5364,7 +5397,12 @@ cmd_install() {
 			cp "$STATE_FILE" "$TMP_ROOT/state.before"
 		fi
 	fi
-	for c in gateway bulkhead logbook ay aybar; do
+	for c in gateway bulkhead logbook ay start aybar; do
+		if [ "$c" = start ]; then
+			# ay-bar comes last, so it never meets a gateway that is too old for it
+			start_gateway
+			continue
+		fi
 		contains_word "$COMPONENTS" "$c" || continue
 		contains_word "$SKIP_COMPONENTS" "$c" && continue
 		was="$was $c=$(state_get "$c.version")"
@@ -5375,7 +5413,7 @@ cmd_install() {
 		logbook) apply_logbook ;;
 		ay)
 			apply_ay
-			# before ay-bar, which may stop the run
+			# before the gateway and ay-bar, which may stop the run
 			refresh_aliases
 			;;
 		aybar) apply_aybar ;;
@@ -5386,17 +5424,6 @@ cmd_install() {
 			contains_word "$have" "$c" || state_set components "${have:+$have,}$c"
 		fi
 	done
-	local refresh=0
-	if contains_word "$COMPONENTS" gateway; then
-		refresh=1
-	elif [ "$GW_WAS_INSTALLED" = 1 ] && { contains_word "$COMPONENTS" bulkhead || contains_word "$COMPONENTS" logbook; }; then
-		refresh=1
-	fi
-	if [ "$refresh" = 1 ]; then
-		pend gateway "starting..."
-		apply_gateway_config
-		apply_gateway_service
-	fi
 	old_commit
 	refresh_aliases
 	apply_aybar_key
@@ -5419,6 +5446,16 @@ cmd_install() {
 	else
 		offer_login
 	fi
+}
+
+# restarts the gateway when it or a plugin of it is part of this run
+start_gateway() {
+	contains_word "$COMPONENTS" gateway || {
+		[ "$GW_WAS_INSTALLED" = 1 ] && { contains_word "$COMPONENTS" bulkhead || contains_word "$COMPONENTS" logbook; }
+	} || return 0
+	pend gateway "starting..."
+	apply_gateway_config
+	apply_gateway_service
 }
 
 # one line per component, WAS holds the versions before the run
@@ -6114,6 +6151,10 @@ cmd_unattended() {
 			auto_drop ay
 		fi
 	fi
+	if contains_word "$COMPONENTS" aybar && aybar_too_new "$(mf_get aybar.version)"; then
+		auto_wait aybar nothing compat
+		auto_drop aybar
+	fi
 	for c in ay aybar; do
 		contains_word "$COMPONENTS" "$c" || continue
 		if auto_skipped "$c"; then out="nothing skipped"; else out=$(auto_probe "$c"); fi
@@ -6205,7 +6246,6 @@ cmd_unattended() {
 	STEP="done"
 	auto_end updated "$AUTO_REASON"
 }
-AUTO_GW=""
 
 # --- uninstall --------------------------------------------------------------
 

@@ -148,6 +148,23 @@ describe("manifest cascade", () => {
     expect(() => tooNew(set(t, "ay.max_version", ""), "ay", "0.1.0")).toThrow();
   });
 
+  test("a release that needs a newer gateway waits until the manifest has it", async () => {
+    const f = tmp();
+    let t = base("0.8.0");
+    for (const c of ["gateway", "aybar"]) t = set(t, `${c}.max_version`, "0.10");
+    t = set(set(t, "aybar.min_gateway", "0.9.0"), "aybar.min_gateway_since", "0.7.0");
+    release(f, "ay-bar", "v0.6.2");
+    expect((await cascade(t, new FixtureSource(f))).changes).toEqual(["aybar 0.6.2 (new)"]);
+    release(f, "ay-bar", "v0.10.0");
+    release(f, "ay-gateway", "v0.10.0");
+    release(f, "ay-bulkhead", "v0.2.0", { compat: "0.9.2" });
+    const held = await cascade(t, new FixtureSource(f));
+    expect(held.changes).toEqual([]);
+    expect(held.warnings.join("\n")).toContain("aybar: 0.10.0 needs gateway 0.9.0, the manifest gateway is 0.8.0");
+    release(f, "ay-bulkhead", "v0.2.1", { compat: "0.10.0" });
+    expect((await cascade(t, new FixtureSource(f))).changes).toEqual(["gateway 0.10.0", "bulkhead 0.2.1 (new)", "aybar 0.10.0 (new)"]);
+  });
+
   test("the gateway waits for a plugin whose new release was turned down", async () => {
     const f = tmp();
     release(f, "ay-gateway", "v0.3.0");

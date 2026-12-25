@@ -64,6 +64,9 @@ aybar.arch=universal
 aybar.sha256.universal=d1a874b998532d58a5fb2be156870cdc886b8cc082dbef30dbfea57d47a95d16
 aybar.bundle_id=com.tanguc.aybar
 aybar.min_macos=15.0
+# set by hand: ay-bar from min_gateway_since on needs this gateway or a later one
+aybar.min_gateway=0.9.0
+aybar.min_gateway_since=0.7.0
 
 # ay CLI
 ay.release=github
