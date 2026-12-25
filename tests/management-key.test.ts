@@ -4,7 +4,7 @@
 // and in ay-bar's credentials, never printed. The fake gateway hashes a plain
 // secret-key at start, like the real one, and answers /v0/management/config.
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { diffSnapshots, fileMode, Releases, Sandbox, type Shas, writeStackManifest } from "./helpers";
 
@@ -440,6 +440,40 @@ describe("uninstall", () => {
     expect(r.code).toBe(0);
     expect(creds(sb)).toEqual({ "gateway-management-key": "changed-by-hand-0123456789" });
     expect(r.out).toContain("was changed since install");
+  });
+
+  test("--purge takes the copies the gateway keeps of its config, and only those", () => {
+    const sb = box();
+    const before = sb.snapshot();
+    expect(sb.run(inst(sb, manifest(sb), ...STACK)).code).toBe(0);
+    const dir = sb.h(".config/ay-gateway");
+    const random = "ABCDEFGHIJKLMNOPQRSTUVWX27";
+    const make = () => {
+      mkdirSync(join(dir, "config.yaml.history"), { recursive: true });
+      for (const f of ["config.yaml.history/index", `.config-${random}`, `config.yaml.edit-${random}`]) writeFileSync(join(dir, f), "api-key: x");
+    };
+    make();
+    expect(sb.run(["uninstall", "--yes", "--purge", "--dry-run"]).out).toContain("config.yaml.history");
+    expect(existsSync(join(dir, "config.yaml.history/index"))).toBe(true);
+    expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);
+    expect(diffSnapshots(before, sb.snapshot())).toEqual([]);
+
+    // names that only look alike are the user's
+    expect(sb.run(inst(sb, manifest(sb), ...STACK)).code).toBe(0);
+    make();
+    const own = [".config-20261224", "config.yaml.edit-mine", `.config-${random.replace("A", "0")}`];
+    for (const f of own) writeFileSync(join(dir, f), "mine");
+    expect(sb.run(["uninstall", "--yes", "--purge"]).code).toBe(0);
+    expect(readdirSync(dir).sort()).toEqual([...own].sort());
+  });
+
+  test("without --purge the copies stay with the config", () => {
+    const sb = box();
+    expect(sb.run(inst(sb, manifest(sb), ...STACK)).code).toBe(0);
+    mkdirSync(sb.h(".config/ay-gateway/config.yaml.history"));
+    writeFileSync(sb.h(".config/ay-gateway/config.yaml.history/index"), "x");
+    expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
+    expect(existsSync(sb.h(".config/ay-gateway/config.yaml.history/index"))).toBe(true);
   });
 
   test("a rotated key file is still removed by --purge", () => {

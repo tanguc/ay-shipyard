@@ -30,41 +30,41 @@ telemetry.url=https://ay-telemetry.driftops.cloud/v1/install
 
 # ay-gateway
 gateway.release=github
-gateway.version=0.7.0
-gateway.max_version=0.7
+gateway.version=0.8.0
+gateway.max_version=0.8
 gateway.repo=https://github.com/tanguc/ay-gateway
 gateway.src_name=ay-gateway
 gateway.release_base=https://github.com/tanguc/ay-gateway/releases/download
 gateway.asset=ay-gateway_{version}_darwin_{arch}.tar.gz
-gateway.sha256.aarch64=04117e54270a5e5fcf922f05e8bcbd66c60020e2f0576d1bd533fe59c676f99a
-gateway.sha256.amd64=765e5acf757f328e098bed47f5150329cf777c039df6cff0b0442e56c4a478e9
+gateway.sha256.aarch64=a08d32e6c0ae21b42d68bd0d2e1cdaf78e07a861b8b34176d9415c6b9e4a63c8
+gateway.sha256.amd64=1ba364abee6c8dc2c74312cc16dfcebbe9f09c57bdbbba902cdb1460fd227038
 gateway.min_macos=12.0
 gateway.port=8317
 
 # ay-bulkhead: gateway plugin account-scope; gateway= is the gateway it was built for
 bulkhead.release=github
-bulkhead.version=0.2.6
+bulkhead.version=0.2.7
 bulkhead.max_version=0.2
 bulkhead.repo=https://github.com/tanguc/ay-bulkhead
 bulkhead.src_name=ay-bulkhead
 bulkhead.release_base=https://github.com/tanguc/ay-bulkhead/releases/download
 bulkhead.asset=ay-bulkhead_{version}_darwin_{arch}.tar.gz
-bulkhead.sha256.aarch64=de5f93296891cc06db60cbf7effd691c42a91c2c7928b8f2e2e3515385cae64e
-bulkhead.sha256.amd64=b753194be2e1e04385f82756bdf989f88f4676d908bc9334f9b4e6ddb5f57825
-bulkhead.gateway=0.7.0
+bulkhead.sha256.aarch64=c2cee7597bee9a01b3116f608b72a6a895b6af9dc61c175883683a8ee6e1cbec
+bulkhead.sha256.amd64=ceb517948b1bf0237d562787cfd9ed3afbc16a98d8ca87924cef1d3fea5a25d4
+bulkhead.gateway=0.8.0
 bulkhead.min_macos=12.0
 
 # ay-logbook: gateway plugin archive plus writer, sender and usage tools
 logbook.release=github
-logbook.version=0.1.8
+logbook.version=0.1.9
 logbook.max_version=0.1
 logbook.repo=https://github.com/tanguc/ay-logbook
 logbook.src_name=ay-logbook
 logbook.release_base=https://github.com/tanguc/ay-logbook/releases/download
 logbook.asset=ay-logbook_{version}_darwin_{arch}.tar.gz
-logbook.sha256.aarch64=514e5d00f06ac9bbf0c9892fcd4a1e638ac70ddc60928581eb94f6259e0619d0
-logbook.sha256.amd64=35a6b91b51f09b170f0b568e474f557744a80925a99d760974c27820034c3d14
-logbook.gateway=0.7.0
+logbook.sha256.aarch64=3c4a2c1c32782e5b1d796ea6e8697a42a2877c967fcede8cb95eb669cbbc7faa
+logbook.sha256.amd64=76c0fb689e572c57aa93e2347918547612a369984212f091c5f24080b16e0906
+logbook.gateway=0.8.0
 logbook.min_macos=12.0
 
 # ay-bar menu bar app, one universal zip. aybar is its old name, kept in these keys.
@@ -6224,6 +6224,32 @@ safe_rm_rf() {
 	rm -rf "$p"
 }
 
+# what the gateway keeps next to its config CONFIG: earlier versions, and what an
+# interrupted save left. they hold provider keys, so --purge takes them too. with
+# a BACKUP of the owner's own config some may be the owner's: those stay
+remove_config_copies() {
+	local config=$1 backup=$2 f name
+	for f in "$config.history" "$config".edit-* "${config%/*}"/.config-*; do
+		[ -e "$f" ] || [ -L "$f" ] || continue
+		name=${f##*/}
+		# only the exact names the gateway writes: 26 characters of A-Z and 2-7
+		case "$name" in
+		.config-* | *.edit-*)
+			name=${name##*-}
+			[ "${#name}" = 26 ] || continue
+			case "$name" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZ234567]*) continue ;; esac
+			;;
+		esac
+		if [ "$backup" != - ]; then
+			keep_note "$f (copies of the gateway config with keys, maybe your own)"
+		elif [ "$DRY_RUN" = 1 ]; then
+			dry "remove $f"
+		else
+			safe_rm_rf "$f" && log_line "removed $f"
+		fi
+	done
+}
+
 # prints the PATH line of our block in RC when claude would be gone without it: it
 # is in ~/.local/bin, and nothing else in the startup files adds that
 path_line_for_claude() {
@@ -6372,6 +6398,7 @@ EOF2
 				[ "$DRY_RUN" = 1 ] || inv_del "$path"
 				continue
 			fi
+			[ "$path" != "$GW_CONFIG" ] || remove_config_copies "$path" "$backup"
 			;;
 		secret)
 			# the kept gateway config only has the hash of this key
