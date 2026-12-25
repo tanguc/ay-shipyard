@@ -49,16 +49,18 @@ const built = new Map<string, string>();
 
 // fake ay-gateway binary for one version, mode and arch, cached across runs
 export function fakeGateway(version = "0.2.0", mode = "ok", goarch = "arm64"): string {
-  const src = readFileSync(join(FAKE_SRC, "main.go"));
+  const src = readFileSync(join(FAKE_SRC, "main.go"), "utf8") + readFileSync(join(FAKE_SRC, "usage.go"), "utf8");
   const key = createHash("sha256").update(src).update(`${version}/${mode}/${goarch}`).digest("hex").slice(0, 16);
   const out = join(CACHE, `fake-gateway-${key}`);
   if (built.has(key)) return built.get(key)!;
   if (!existsSync(out)) {
     mkdirSync(CACHE, { recursive: true });
-    sh([goBin(), "build", "-trimpath", "-ldflags", `-X main.Version=${version} -X main.Mode=${mode}`, "-o", out, "."], {
+    sh([goBin(), "build", "-trimpath", "-ldflags", `-X main.Version=${version} -X main.Mode=${mode}`, "-o", `${out}.${process.pid}`, "."], {
       cwd: FAKE_SRC,
       env: { ...process.env, GOARCH: goarch, GOOS: "darwin", CGO_ENABLED: "0" } as Record<string, string>,
     });
+    // in one step: a second test run may be looking for the same file
+    renameSync(`${out}.${process.pid}`, out);
   }
   built.set(key, out);
   return out;

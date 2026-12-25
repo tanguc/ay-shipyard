@@ -143,6 +143,8 @@ usage: install.sh [install|uninstall|restore|status|doctor] [options]
   --ask-permissions      start Claude Code in its own permission mode; goes into
                          a new ay config only (default: its prompts are off)
   --new-management-key   make a new gateway management key when its file is missing
+  --new-ay-bar-key       give ay-bar a new client key of its own, in place of the one in
+                         ~/.config/aybar/gateway.json
   --no-service           do not write or load LaunchAgents
   --adopt                take over an existing install not made by ay-shipyard
                          (backs it up first; uninstall restores it)
@@ -601,6 +603,7 @@ LOGIN_HOST=""
 NO_CLAUDE_CODE=0
 ASK_PERMISSIONS=0
 NEW_MGMT_KEY=0
+NEW_AYBAR_KEY=0
 NO_SERVICE=0
 ADOPT=0
 REPLACE_OLD=0
@@ -664,6 +667,7 @@ parse_args() {
 		--no-claude-code) NO_CLAUDE_CODE=1 ;;
 		--ask-permissions) ASK_PERMISSIONS=1 ;;
 		--new-management-key) NEW_MGMT_KEY=1 ;;
+		--new-ay-bar-key) NEW_AYBAR_KEY=1 ;;
 		--no-service) NO_SERVICE=1 ;;
 		--adopt) ADOPT=1 ;;
 		--replace-old) REPLACE_OLD=1 ;;
@@ -719,8 +723,8 @@ parse_args() {
 		exit 2
 	fi
 	if [ "$UNATTENDED" = 1 ]; then
-		if [ "$CMD" != install ] || [ "$USE_SUDO$FORCE$ADOPT$REPLACE_OLD$PURGE$DRY_RUN$ASK_PERMISSIONS$NEW_MGMT_KEY" != 00000000 ] || [ -n "$LOGIN_PROVIDER$SRC_DIR$SRC_OVERRIDES" ] || [ "$SOURCE" = build ]; then
-			printf 'error: --unattended only updates what is installed; it takes no other command, and none of --use-sudo, --force, --adopt, --replace-old, --purge, --dry-run, --login, --ask-permissions, --new-management-key and the options for checkouts\n' >&2
+		if [ "$CMD" != install ] || [ "$USE_SUDO$FORCE$ADOPT$REPLACE_OLD$PURGE$DRY_RUN$ASK_PERMISSIONS$NEW_MGMT_KEY$NEW_AYBAR_KEY" != 000000000 ] || [ -n "$LOGIN_PROVIDER$SRC_DIR$SRC_OVERRIDES" ] || [ "$SOURCE" = build ]; then
+			printf 'error: --unattended only updates what is installed; it takes no other command, and none of --use-sudo, --force, --adopt, --replace-old, --purge, --dry-run, --login, --ask-permissions, --new-management-key, --new-ay-bar-key and the options for checkouts\n' >&2
 			exit 2
 		fi
 		YES=1 NO_LOGIN=1 NO_CLAUDE_CODE=1 MODIFY_RC=0
@@ -752,8 +756,8 @@ parse_args() {
 		printf 'error: --login and --no-login only apply to install\n' >&2
 		exit 2
 	fi
-	if [ "$CMD" != install ] && [ "$NO_CLAUDE_CODE$ASK_PERMISSIONS$NEW_MGMT_KEY" != 000 ]; then
-		printf 'error: --no-claude-code, --ask-permissions and --new-management-key only apply to install\n' >&2
+	if [ "$CMD" != install ] && [ "$NO_CLAUDE_CODE$ASK_PERMISSIONS$NEW_MGMT_KEY$NEW_AYBAR_KEY" != 0000 ]; then
+		printf 'error: --no-claude-code, --ask-permissions, --new-management-key and --new-ay-bar-key only apply to install\n' >&2
 		exit 2
 	fi
 	return 0
@@ -1405,6 +1409,9 @@ purge needs confirmation
 refusing to remove
 want 0600
 is empty
+the gateway is too old for ay-bar
+the gateway refuses the client key
+holds no key
 nothing answers the management API
 the gateway rejected the key
 the management API is off
@@ -2677,14 +2684,15 @@ yaml_key_value() {
 }
 
 first_client_key() {
-	# first entry under access.api-keys
-	awk '
+	# first entry under access.api-keys, or all of them: first_client_key CONFIG all
+	awk -v all="${2:-}" '
 		/^access:/ { inacc = 1; next }
 		/^[^ \t#]/ { inacc = 0; inkeys = 0 }
 		inacc && /^[ \t]+api-keys:/ { inkeys = 1; next }
 		inkeys && /^[ \t]+-/ {
 			v = $0; sub(/^[ \t]+-[ \t]*/, "", v); sub(/[ \t]+#.*$/, "", v)
-			gsub(/^["'"'"']|["'"'"']$/, "", v); print v; exit
+			gsub(/^["'"'"']|["'"'"']$/, "", v); print v
+			if (all == "") exit
 		}
 		inkeys && /^[ \t]+[a-z]/ { inkeys = 0 }' "$1"
 }
@@ -4023,7 +4031,11 @@ put_config() {
 						notice "kept $dst: ay login changed it, so this release's defaults for it are not merged"
 					fi
 				fi
-				[ "$DRY_RUN" = 1 ] || inv_put file "$dst" "$cur" "$origin" "$backup" "$comp" config "rendered=$newid core=$curcore"
+				# an entry that says the same already keeps its line
+				case "$DRY_RUN $rec $(printf '%s' "$entry" | cut -f8)" in
+				1* | "0 $cur "*"rendered=$newid core=$curcore") ;;
+				*) inv_put file "$dst" "$cur" "$origin" "$backup" "$comp" config "rendered=$newid core=$curcore" ;;
+				esac
 				return 1
 			fi
 		fi
@@ -4269,6 +4281,7 @@ apply_gateway_config() {
 		fi
 	fi
 	mgmt_note
+	aybar_key_before_start
 }
 
 # a gateway with a management key nobody can read (or none at all) is useless to
@@ -4706,36 +4719,337 @@ reopen_aybar() {
 	fi
 }
 
-# ay-bar reads Claude's limits through the gateway with the client key in this file
+# ay-bar asks the gateway for limits and usage with the client key in gateway.json. It
+# gets one of its own, because that key may see the usage of everyone and the first
+# client key is in every program of yours. The state keeps the SHA-256 of ours
+key_sha() {
+	printf '%s' "$1" | shasum -a 256 | awk '{ print $1 }'
+}
+
+# the key ay-bar uses now
+aybar_file_key() {
+	plutil -extract api_key raw -o - "$AYBAR_GW_JSON" 2>/dev/null || true
+}
+
+# prints the key we made for ay-bar when the gateway config still has it
+aybar_own_key() {
+	local want k
+	want=$(state_get aybar_key_sha)
+	[ -n "$want" ] && [ -f "$GW_CONFIG" ] || return 1
+	while IFS= read -r k; do
+		if [ -n "$k" ] && [ "$(key_sha "$k")" = "$want" ]; then
+			printf '%s' "$k"
+			return 0
+		fi
+	done <<<"$(first_client_key "$GW_CONFIG" all)"
+	return 1
+}
+
+# edit_client_keys ADD DROP: the same change of access.api-keys in the config file,
+# for a gateway that is not running. The entry the gateway keeps last there beside
+# keys with rules stays last
+edit_client_keys() {
+	local tmp="$GW_CONFIG_DIR/.config.yaml.ay-shipyard.$$"
+	add_cleanup "$tmp"
+	(umask 077 && ADD=$1 DROP=$2 awk '
+		function add() { if (ENVIRON["ADD"] != "" && !done) print pad "- \"" ENVIRON["ADD"] "\""; done = 1 }
+		inkeys && /^[ \t]*-/ {
+			v = $0; sub(/^[ \t]*-[ \t]*/, "", v); sub(/[ \t]+#.*$/, "", v); gsub(/^["'"'"']|["'"'"']$/, "", v)
+			match($0, /^[ \t]*/); pad = substr($0, 1, RLENGTH); found = 1
+			if (ENVIRON["DROP"] != "" && v == ENVIRON["DROP"]) next
+			if (v ~ /^not-a-client-key-/) add()
+			print; next
+		}
+		inkeys && !/^[ \t]*(#|$)/ { if (found) add(); inkeys = 0 }
+		/^access:/ { inacc = 1; print; next }
+		/^[^ \t#]/ { inacc = 0 }
+		inacc && /^[ \t]+api-keys:[ \t]*(#.*)?$/ { inkeys = 1 }
+		{ print }
+		END { if (inkeys && found) add(); exit !found }' "$GW_CONFIG" >"$tmp") || { rm -f "$tmp"; return 1; }
+	if [ -L "$GW_CONFIG" ]; then
+		cat "$tmp" >"$GW_CONFIG" && rm -f "$tmp"
+	else
+		mv -f "$tmp" "$GW_CONFIG"
+	fi
+}
+
+# put_client_keys ADD DROP: through the management API of the running gateway, which
+# saves its config itself. A change by somebody else in between is not overwritten
+put_client_keys() {
+	local url="http://127.0.0.1:$PORT/v8/management/config/access/api-keys" mk body etag code n
+	local list='^\["[^"\\]+"(,"[^"\\]+")*\]$'
+	mk=$(mgmt_key_from_file) || return 1
+	for n in 1 2 3; do
+		body=$(printf 'header = "Authorization: Bearer %s"\n' "$mk" |
+			curl -fsS --max-time 5 -D "$TMP_ROOT/keys.head" -K - "$url" 2>/dev/null) || return 1
+		[[ $body =~ $list ]] || return 1
+		etag=$(tr -d '\r' <"$TMP_ROOT/keys.head" | awk 'tolower($1) == "etag:" { print $2 }')
+		body=${body#'["'}
+		(umask 077 && printf '%s\n' "${body%'"]'}" | ADD=$1 DROP=$2 awk -F'","' '
+			function put(k) { printf "%s\"%s\"", (n++ ? "," : "["), k }
+			{
+				for (i = 1; i <= NF; i++) {
+					if ($i == ENVIRON["DROP"]) continue
+					if ($i ~ /^not-a-client-key-/ && ENVIRON["ADD"] != "" && !done++) put(ENVIRON["ADD"])
+					put($i)
+				}
+				if (ENVIRON["ADD"] != "" && !done) put(ENVIRON["ADD"])
+				printf "]"
+			}' >"$TMP_ROOT/keys.json") || return 1
+		code=$(printf 'header = "Authorization: Bearer %s"\n' "$mk" |
+			curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X PUT -H 'Content-Type: application/json' \
+				${etag:+-H "If-Match: $etag"} --data-binary "@$TMP_ROOT/keys.json" -K - "$url" 2>/dev/null || true)
+		rm -f "$TMP_ROOT/keys.json"
+		[ "$code" != 200 ] || return 0
+		[ "$code" = 412 ] || break
+	done
+	log_line "the gateway did not save the client keys (HTTP ${code:-000})"
+	return 1
+}
+
+# change_client_keys ADD DROP. The config still counts as ours afterwards when it did
+# before; DROP is never the first key, without any key the gateway lets everyone in
+change_client_keys() {
+	local line ours=0 rendered
+	[ "$2" != "$(first_client_key "$GW_CONFIG")" ] || return 1
+	if line=$(inv_get "$GW_CONFIG") && [ "$(printf '%s' "$line" | cut -f4)" = created ]; then
+		if [ "$(printf '%s' "$line" | cut -f3)" = "$(sha256_of "$GW_CONFIG")" ] || own_edit_only "$GW_CONFIG" "$(printf '%s' "$line" | cut -f8)"; then
+			ours=1
+		fi
+	fi
+	if gateway_answers; then put_client_keys "$1" "$2" || return 1; else edit_client_keys "$1" "$2" || return 1; fi
+	rendered=$(printf '%s' "$line" | cut -f8 | sed -n 's/.*rendered=\([0-9a-f]*\).*/\1/p')
+	[ "$ours" = 1 ] && [ -n "$rendered" ] || return 0
+	inv_put file "$GW_CONFIG" "$(sha256_of "$GW_CONFIG")" created "$(printf '%s' "$line" | cut -f5)" gateway config \
+		"rendered=$rendered core=$(gw_config_core_sha "$GW_CONFIG")"
+}
+
+# make_aybar_key [OLD]: a new key for ay-bar, in place of OLD. Its hash is noted
+# first, so the next run finds the key of a run that was stopped here
+make_aybar_key() {
+	local key was
+	key=$(openssl rand -hex 24) || return 1
+	was=$(state_get aybar_key_sha)
+	state_set aybar_key_sha "$(key_sha "$key")"
+	if ! change_client_keys "$key" "${1:-}"; then
+		state_set aybar_key_sha "$was"
+		return 1
+	fi
+	state_set aybar_usage_access ""
+	CHANGES=$((CHANGES + 1))
+	log_line "made a client key for ay-bar"
+}
+
+# a gateway that starts for the first time finds ay-bar's key in its config
+aybar_key_before_start() {
+	[ "$DRY_RUN" = 0 ] && [ "$GW_WAS_INSTALLED" = 0 ] && contains_word "$INSTALLED_COMPONENTS" aybar || return 0
+	[ ! -e "$AYBAR_GW_JSON" ] && [ ! -L "$AYBAR_GW_JSON" ] && gw_config_is_ours || return 0
+	aybar_own_key >/dev/null || make_aybar_key || true
+}
+
+# not one that --adopt took over, or that was there before us
+gw_config_is_ours() {
+	[ "$(inv_field "$GW_CONFIG" 4 || true)" = created ] || our_header "$GW_CONFIG"
+}
+
 apply_aybar_client_key() {
-	local dir rendered key
+	local dir rendered have key why=""
 	dir=$(dirname "$AYBAR_GW_JSON")
 	if [ "$DRY_RUN" = 1 ]; then
-		if contains_word "$COMPONENTS" aybar && ! contains_word "$SKIP_COMPONENTS" aybar && [ -n "$CLIENT_KEY" ] && [ ! -e "$AYBAR_GW_JSON" ]; then
-			dry "install $AYBAR_GW_JSON"
+		contains_word "$INSTALLED_COMPONENTS" aybar && contains_word "$INSTALLED_COMPONENTS" gateway || return 0
+		if [ "$NEW_AYBAR_KEY" = 1 ]; then
+			dry "make a new client key for ay-bar in $AYBAR_GW_JSON"
+		elif [ ! -e "$AYBAR_GW_JSON" ] || old_gone "$AYBAR_GW_JSON"; then
+			[ "$(state_get aybar_client_key)" = 1 ] || dry "make a client key for ay-bar and install $AYBAR_GW_JSON"
+		elif [ "$(sha256_of "$AYBAR_GW_JSON")" = "$(inv_field "$AYBAR_GW_JSON" 3 || true)" ] &&
+			[ "$(key_sha "$(aybar_file_key)")" != "$(state_get aybar_key_sha)" ] && gw_config_is_ours; then
+			dry "make a client key for ay-bar, in place of the gateway's first key in $AYBAR_GW_JSON"
 		fi
 		return 0
 	fi
-	contains_word "$(state_get components)" aybar && contains_word "$(state_get components)" gateway && [ -f "$GW_CONFIG" ] || return 0
-	[ ! -L "$dir" ] && [ ! -L "$AYBAR_GW_JSON" ] || return 0
-	if inv_get "$AYBAR_GW_JSON" >/dev/null; then
+	if ! contains_word "$(state_get components)" aybar || ! contains_word "$(state_get components)" gateway || [ ! -f "$GW_CONFIG" ]; then
+		[ "$NEW_AYBAR_KEY" = 0 ] || notice "--new-ay-bar-key needs the gateway and ay-bar, both installed by ay-shipyard"
+		return 0
+	fi
+	if [ -L "$dir" ] || [ -L "$AYBAR_GW_JSON" ]; then
+		[ "$NEW_AYBAR_KEY" = 0 ] || notice "$AYBAR_GW_JSON is a link and stays as it is"
+		return 0
+	fi
+	if [ "$NEW_AYBAR_KEY" = 1 ]; then
+		:
+	elif inv_get "$AYBAR_GW_JSON" >/dev/null; then
 		if [ ! -e "$AYBAR_GW_JSON" ]; then
 			inv_del "$AYBAR_GW_JSON"
 			return 0
 		fi
-		[ "$(sha256_of "$AYBAR_GW_JSON")" = "$(inv_field "$AYBAR_GW_JSON" 3)" ] || return 0
-	else
-		# one you wrote, or removed after an earlier run made it
-		[ ! -e "$AYBAR_GW_JSON" ] && [ "$(state_get aybar_client_key)" != 1 ] || return 0
+		if [ "$(sha256_of "$AYBAR_GW_JSON")" != "$(inv_field "$AYBAR_GW_JSON" 3)" ]; then
+			aybar_key_of_yours
+			return 0
+		fi
+	elif [ -e "$AYBAR_GW_JSON" ]; then
+		aybar_key_of_yours
+		return 0
+	elif [ "$(state_get aybar_client_key)" = 1 ]; then
+		# removed after an earlier run made it
+		return 0
 	fi
-	key=$(first_client_key "$GW_CONFIG")
-	case "$key" in '' | *[!A-Za-z0-9._-]*) return 0 ;; esac
 	step "install aybar"
-	rendered="$TMP_ROOT/gateway.json"
-	(umask 077 && printf '{"api_key":"%s"}\n' "$key" >"$rendered") || die "cannot write the client key"
-	ensure_dir "$dir" 700 aybar config
-	put_file "$rendered" "$AYBAR_GW_JSON" 600 aybar clientkey || true
-	state_set aybar_client_key 1
+	have=$(aybar_file_key)
+	if [ "$NEW_AYBAR_KEY" = 1 ] || [ -z "$have" ] || [ "$(key_sha "$have")" != "$(state_get aybar_key_sha)" ]; then
+		if [ "$NEW_AYBAR_KEY" = 0 ] && key=$(aybar_own_key); then
+			:
+		elif [ "$NEW_AYBAR_KEY" = 0 ] && ! gw_config_is_ours; then
+			why="$(short_path "$GW_CONFIG") is yours, so nothing was added to it; install.sh --new-ay-bar-key adds a key for ay-bar"
+		elif gateway_answers && ! mgmt_key_from_file >/dev/null; then
+			why="$(short_path "$MGMT_KEY_FILE") is missing; install.sh --new-management-key makes a new one, and then a key for ay-bar"
+		elif ! make_aybar_key "$(aybar_own_key || true)"; then
+			why="the gateway did not take a new key; the next run tries again"
+		fi
+		if [ -n "$why" ]; then
+			key=$(first_client_key "$GW_CONFIG")
+			aybar_key_missing "$key" "$why"
+			# with the first key ay-bar shows Claude's limits at least
+			[ -z "$have" ] && [ ! -e "$AYBAR_GW_JSON" ] || return 0
+		else
+			key=$(aybar_own_key) || return 0
+		fi
+		case "$key" in '' | *[!A-Za-z0-9._-]*) return 0 ;; esac
+		rendered="$TMP_ROOT/gateway.json"
+		(umask 077 && printf '{"api_key":"%s"}\n' "$key" >"$rendered") || die "cannot write the client key"
+		ensure_dir "$dir" 700 aybar config
+		put_file "$rendered" "$AYBAR_GW_JSON" 600 aybar clientkey || true
+		state_set aybar_client_key 1
+		[ -z "$why" ] || return 0
+		[ -z "$(state_get aybar_key_note)" ] || state_set aybar_key_note ""
+	else
+		key=$have
+	fi
+	grant_usage_access "$key"
+}
+
+# what the gateway shows KEY: all, own, refused, old (before 0.9 it shows no client
+# key anything), or nothing when it does not answer
+usage_access_of() {
+	local code
+	code=$(printf 'header = "Authorization: Bearer %s"\n' "$1" |
+		curl -s -o "$TMP_ROOT/access" -w '%{http_code}' --max-time 5 -K - "http://127.0.0.1:$PORT/v1/usage/prices" 2>/dev/null || true)
+	case "$code" in
+	200) if grep -q '"access" *: *"all"' "$TMP_ROOT/access"; then echo all; else echo own; fi ;;
+	403) echo own ;;
+	401) echo refused ;;
+	404) echo old ;;
+	esac
+}
+
+# ay-gateway usage ARGS... for at most SECONDS, its output in $TMP_ROOT/usage.out. Only
+# a gateway from 0.9 on has the command, an older one would start instead
+gateway_usage() {
+	local max=$1 key pid n=0 rc=0
+	shift
+	version_ge "$(state_get gateway.version)" 0.9 && key=$(mgmt_key_from_file) || return 1
+	AY_GATEWAY_MANAGEMENT_KEY=$key "$BIN_DIR/ay-gateway" usage "$1" --url "http://127.0.0.1:$PORT" "${@:2}" \
+		</dev/null >"$TMP_ROOT/usage.out" 2>&1 &
+	pid=$!
+	while kill -0 "$pid" 2>/dev/null; do
+		if [ "$n" -ge $((max * 10)) ]; then
+			kill -9 "$pid" 2>/dev/null || true
+			echo "stopped after $max seconds" >>"$TMP_ROOT/usage.out"
+			break
+		fi
+		sleep 0.1
+		n=$((n + 1))
+	done
+	wait "$pid" 2>/dev/null || rc=$?
+	while IFS= read -r n; do log_line "usage: $n"; done <"$TMP_ROOT/usage.out"
+	return "$rc"
+}
+
+# the start of a command that reaches our gateway: usage_command access
+usage_command() {
+	printf "AY_GATEWAY_MANAGEMENT_KEY=\$(cat %s) %s usage %s" "$(short_path "$MGMT_KEY_FILE")" "$(short_path "$BIN_DIR/ay-gateway")" "$1"
+	[ "$PORT" = 8317 ] || printf ' --url http://127.0.0.1:%s' "$PORT"
+}
+
+usage_access_command() {
+	local n
+	n=$(first_client_key "$GW_CONFIG" all | awk -v k="$1" '$0 == k { print NR - 1; exit }')
+	if [ -n "$n" ]; then
+		printf '%s --fingerprint %s --index %s all' "$(usage_command access)" "$(key_sha "$1" | cut -c1-8)" "$n"
+	else
+		printf '%s NAME all, with the name the key has in the gateway' "$(usage_command access)"
+	fi
+}
+
+# given once: when you take it back later, it stays that way
+grant_usage_access() {
+	local key=$1 at
+	[ "$key" != "$(first_client_key "$GW_CONFIG")" ] || return 0
+	[ "$(state_get aybar_usage_access)" != 1 ] || return 0
+	version_ge "$(state_get gateway.version)" 0.9 || return 0
+	if gateway_answers && health_check "$key" && gateway_usage 20 access; then
+		at=$(awk -v f="$(key_sha "$key" | cut -c1-8)" '$2 == "--fingerprint" && $3 == f && $4 == "--index" { print $5; exit }' "$TMP_ROOT/usage.out")
+		if [ -n "$at" ]; then
+			gateway_usage 20 access --fingerprint "$(key_sha "$key" | cut -c1-8)" --index "$at" all || true
+		fi
+		if [ "$(usage_access_of "$key")" = all ]; then
+			state_set aybar_usage_access 1
+			CHANGES=$((CHANGES + 1))
+			say "ay-bar's key can see the usage of every account"
+			return 0
+		fi
+	fi
+	notice "ay-bar sees only the usage of its own key until the gateway gives it more. While the gateway runs, run the installer again or: $(usage_access_command "$key")"
+}
+
+# gateway.json is yours and stays. Said once, when ay-bar can't show everything with it
+aybar_key_of_yours() {
+	local key access
+	[ "$(state_get aybar_key_note)" != yours ] || return 0
+	key=$(aybar_file_key)
+	access=refused
+	[ -z "$key" ] || access=$(usage_access_of "$key")
+	case "$access" in
+	own)
+		if [ "$key" = "$(first_client_key "$GW_CONFIG")" ]; then
+			notice "kept your $(short_path "$AYBAR_GW_JSON"). It holds the gateway's first client key, so ay-bar sees only the usage of that key; install.sh --new-ay-bar-key gives ay-bar a key of its own"
+		else
+			notice "kept your $(short_path "$AYBAR_GW_JSON"). Its key sees only its own usage, and so does ay-bar. To show the usage of every account: $(usage_access_command "$key")"
+		fi
+		;;
+	refused) notice "kept your $(short_path "$AYBAR_GW_JSON"), but the gateway refuses its key; install.sh --new-ay-bar-key gives ay-bar a key of its own" ;;
+	*) return 0 ;;
+	esac
+	state_set aybar_key_note yours
+}
+
+# aybar_key_missing FIRST WHY: ay-bar stays on the first key, which costs it the usage
+# of the other keys from gateway 0.9 on. Said once for each reason
+aybar_key_missing() {
+	[ "$NEW_AYBAR_KEY" = 1 ] || [ "$(state_get aybar_key_note)" != "$2" ] || return 0
+	[ "$NEW_AYBAR_KEY" = 1 ] || [ "$(usage_access_of "$1")" != old ] || return 0
+	notice "ay-bar uses the gateway's first client key and sees only the usage of that key: $2"
+	state_set aybar_key_note "$2"
+}
+
+# takes ay-bar's key out of the gateway config that stays, once the gateway is stopped
+remove_aybar_client_key() {
+	local key
+	key=$(aybar_own_key) || return 0
+	if [ "$PURGE" = 1 ] && [ "$(inv_field "$GW_CONFIG" 4 || true)" = created ]; then return 0; fi
+	if [ "$FORCE" = 0 ] && [ -f "$AYBAR_GW_JSON" ] && [ "$(aybar_file_key)" = "$key" ] &&
+		[ "$(sha256_of "$AYBAR_GW_JSON")" != "$(inv_field "$AYBAR_GW_JSON" 3 || true)" ]; then
+		keep_note "ay-bar's client key in $GW_CONFIG ($AYBAR_GW_JSON, which you edited, still uses it)"
+		return 0
+	fi
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "remove ay-bar's client key from $GW_CONFIG"
+		return 0
+	fi
+	if change_client_keys "" "$key"; then
+		log_line "removed ay-bar's client key from $GW_CONFIG"
+	else
+		keep_note "ay-bar's client key in $GW_CONFIG (could not remove it)"
+	fi
 }
 
 # ay-bar keeps the gateway management key in ~/.aybar/credentials.json, one flat
@@ -6240,6 +6554,8 @@ cmd_unattended() {
 	AUTO_ACTIVE=0
 	AUTO_STATUS=updated
 	auto_write_result
+	# the update is done: what goes wrong here is said, and the next run tries again
+	apply_aybar_client_key
 	finish_aybar
 	auto_reopen "$AUTO_UNDO.done"
 	rm -rf "$AUTO_UNDO.done"
@@ -6405,6 +6721,7 @@ cmd_uninstall() {
 
 	quit_apps
 	remove_aybar_key
+	remove_aybar_client_key
 	remove_ay_links
 
 	# files, newest first
@@ -6699,6 +7016,37 @@ doctor_management_key() {
 	esac
 }
 
+# the key ay-bar asks the gateway with
+doctor_aybar_key() {
+	local key access="" ver fix="install.sh --new-ay-bar-key gives ay-bar a key of its own"
+	ver=$(state_get aybar.version)
+	if [ ! -e "$AYBAR_GW_JSON" ]; then
+		inv_get "$AYBAR_GW_JSON" >/dev/null || doc_warn "ay-bar has no client key in $AYBAR_GW_JSON; $fix"
+		return 0
+	fi
+	key=$(aybar_file_key)
+	[ -z "$key" ] || access=$(usage_access_of "$key")
+	case "$access" in
+	all) doc_ok "ay-bar's client key works and sees the usage of every account" ;;
+	own)
+		if [ "$key" = "$(first_client_key "$GW_CONFIG")" ]; then
+			doc_warn "ay-bar uses the gateway's first client key and sees only the usage of that key; $fix"
+		else
+			doc_warn "ay-bar's client key sees only its own usage. To show the usage of every account: $(usage_access_command "$key")"
+		fi
+		;;
+	old)
+		if [ -n "$(aybar_min_gateway "$ver")" ]; then
+			doc_fail "the gateway is too old for ay-bar $ver, which shows no usage; install.sh updates it"
+		else
+			doc_ok "ay-bar's client key is in $AYBAR_GW_JSON"
+		fi
+		;;
+	refused) doc_fail "the gateway refuses the client key in $AYBAR_GW_JSON; $fix" ;;
+	*) [ -n "$key" ] || doc_fail "$AYBAR_GW_JSON holds no key; $fix" ;;
+	esac
+}
+
 # a quarantine flag the user has not approved yet; macOS sets bit 0x40 of the
 # flags field once they did
 quarantine_pending() {
@@ -6820,6 +7168,7 @@ cmd_doctor() {
 	fi
 	if contains_word "$(state_get components)" gateway && [ -f "$GW_CONFIG" ]; then
 		doctor_management_key
+		! contains_word "$(state_get components)" aybar || doctor_aybar_key
 	fi
 	if is_external "$HOME" || is_external "$BIN_DIR"; then
 		doc_warn "install paths are on an external volume; LaunchAgents may be denied access"

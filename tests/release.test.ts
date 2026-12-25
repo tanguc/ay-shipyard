@@ -564,13 +564,16 @@ describe("the client key file ay-bar reads", () => {
   const FILE = ".config/aybar/gateway.json";
   const COMP = ["--components", "gateway,ay-bar"];
 
-  test("is written 0600 with the gateway's client key, and uninstall takes it back", () => {
+  test("is written 0600 with a key of its own, and uninstall takes it back", () => {
     const sb = box();
     const r = sb.run(inst(sb, manifest(sb), ...COMP));
     expect(r.code).toBe(0);
-    expect(JSON.parse(sb.read(FILE))).toEqual({ api_key: sb.clientKey() });
+    const { api_key } = JSON.parse(sb.read(FILE));
+    expect(api_key).not.toBe(sb.clientKey());
+    expect(sb.read(".config/ay-gateway/config.yaml")).toContain(`- "${api_key}"`);
     expect(fileMode(sb.h(FILE))).toBe("600");
     expect(r.all).not.toContain(sb.clientKey());
+    expect(r.all).not.toContain(api_key);
     expect(sb.run(["uninstall", "--yes"]).code).toBe(0);
     expect(sb.exists(".config/aybar")).toBe(false);
   });
@@ -580,7 +583,9 @@ describe("the client key file ay-bar reads", () => {
     expect(sb.run(inst(sb, manifest(sb), "--components", "gateway")).code).toBe(0);
     expect(sb.exists(FILE)).toBe(false);
     expect(sb.run(inst(sb, manifest(sb), "--components", "ay-bar")).code).toBe(0);
-    expect(JSON.parse(sb.read(FILE))).toEqual({ api_key: sb.clientKey() });
+    const { api_key } = JSON.parse(sb.read(FILE));
+    expect(api_key).not.toBe(sb.clientKey());
+    expect(sb.read(".config/ay-gateway/config.yaml")).toContain(`- "${api_key}"`);
   });
 
   test("one of yours, or one you changed, is never touched", () => {

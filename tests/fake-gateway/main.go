@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -38,6 +39,9 @@ func main() {
 	if Mode == "tool" {
 		tool()
 	}
+	if len(os.Args) > 1 && os.Args[1] == "usage" {
+		os.Exit(usageCommand(os.Args[2:]))
+	}
 	fmt.Printf("fake ay-gateway %s mode %s\n", Version, Mode)
 	if Mode == "fail" {
 		fmt.Fprintln(os.Stderr, "fake gateway: refusing to start")
@@ -47,7 +51,7 @@ func main() {
 		rewrite(config)
 	}
 	secretHash := hashManagementSecret(config)
-	port, key, err := readConfig(config)
+	port, _, err := readConfig(config)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fake gateway:", err)
 		os.Exit(1)
@@ -58,7 +62,7 @@ func main() {
 			return
 		}
 		auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if auth != key && r.Header.Get("x-api-key") != key {
+		if keys := clientKeys(config); !slices.Contains(keys, auth) && !slices.Contains(keys, r.Header.Get("x-api-key")) {
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
@@ -107,6 +111,13 @@ func main() {
 		`{"id":"account-scope","path":"darwin/arm64/account-scope.dylib","enabled":true,"effective_enabled":true},`+
 		`{"id":"archive","path":"darwin/arm64/archive.dylib","enabled":false,"effective_enabled":false},`+
 		`{"id":"planted-private-plugin","path":"planted.dylib","enabled":true,"effective_enabled":true}]}`))
+	usageRoutes(config, func(w http.ResponseWriter, r *http.Request) bool {
+		if fakeHash(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")) == secretHash {
+			return true
+		}
+		http.Error(w, `{"error":"invalid management key"}`, http.StatusUnauthorized)
+		return false
+	})
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	go func() {
