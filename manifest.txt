@@ -13,7 +13,7 @@ telemetry.url=https://ay-telemetry.driftops.cloud/v1/install
 # ay-gateway
 gateway.release=github
 gateway.version=0.8.0
-gateway.max_version=0.8
+gateway.max_version=0.10
 gateway.repo=https://github.com/tanguc/ay-gateway
 gateway.src_name=ay-gateway
 gateway.release_base=https://github.com/tanguc/ay-gateway/releases/download
@@ -54,7 +54,7 @@ logbook.min_macos=12.0
 # cascade makes it the asset when it moves to that release
 aybar.release=github
 aybar.version=0.6.1
-aybar.max_version=0.6
+aybar.max_version=0.7
 aybar.repo=https://github.com/tanguc/ay-bar
 aybar.src_name=ay-bar
 aybar.release_base=https://github.com/tanguc/ay-bar/releases/download
