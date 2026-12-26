@@ -99,7 +99,9 @@ describe.if(on)("first run", () => {
     if (r.code !== 0) console.error(r.out);
     expect(r.code).toBe(0);
     expect(r.out).toContain("This is already ay-claude-acme; its sign-in was renewed.");
-    expect(diffSnapshots(before, sb.snapshot(sb.h(".config")))).toEqual([]);
+    // ay writes down when it last looked for new keys
+    const changed = diffSnapshots(before, sb.snapshot(sb.h(".config"))).filter((d) => !/^ay\/sync(-state\.json|\.lock): /.test(d));
+    expect(changed).toEqual([]);
     expect(diffSnapshots(auth, sb.snapshot(sb.h(".ay-gateway")))).toEqual([]);
   });
 

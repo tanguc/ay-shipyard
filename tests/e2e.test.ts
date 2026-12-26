@@ -55,7 +55,8 @@ async function startGateway(sb: Sandbox) {
 
 // go itself keeps local telemetry counters under the build user's HOME
 function leftOver(before: Record<string, string>, sb: Sandbox): string[] {
-  const goOwn = ["Library", "Library/Application Support", "Library/Application Support/go"];
+  // every mac has Library/Caches, this home starts without it
+  const goOwn = ["Library", "Library/Caches", "Library/Application Support", "Library/Application Support/go"];
   return diffSnapshots(before, sb.snapshot()).filter((d) => {
     const p = d.split(": ")[0];
     return !goOwn.includes(p) && !p.startsWith("Library/Application Support/go/telemetry");

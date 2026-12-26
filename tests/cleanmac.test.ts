@@ -3,7 +3,7 @@
 // what a test on a clean Mac found: upgrades that said too little, edits of our
 // own tools taken for yours, and what uninstall left or took too much of
 import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { INSTALL, Releases, ROOT, Sandbox, STUBS, writeStackManifest, type Shas } from "./helpers";
 
@@ -242,9 +242,11 @@ describe("uninstall", () => {
     put(sb, "Library/Caches/ay/claude-version.json", "{}");
     put(sb, "Library/Caches/ay/errors.jsonl", "{}\n");
     put(sb, ".config/ay/report-state.json", "{}");
+    for (const f of SYNC) put(sb, f, "x");
     put(sb, ".aybar/settings.json", "{}");
   }
-  const MINE = ["Library/Application Support/AyBar", "Library/Preferences/com.tanguc.aybar.plist", "Library/Caches/ay", ".config/ay/report-state.json"];
+  const SYNC = [".config/ay/synced.yaml", ".config/ay/main.device-token", ".config/ay/main.synced-keys", ".config/ay/sync-state.json", ".config/ay/sync.lock", "Library/Caches/ay/sync.stamp"];
+  const MINE = [...SYNC, "Library/Application Support/AyBar", "Library/Preferences/com.tanguc.aybar.plist", "Library/Caches/ay", ".config/ay/report-state.json"];
 
   test("--purge takes what our programs left, after a plain uninstall too", () => {
     for (const plain of [false, true]) {
@@ -263,6 +265,34 @@ describe("uninstall", () => {
     }
   });
 
+  test("uninstall ends the background check of ay, and leaves a file that is not ay's", () => {
+    const plist = "Library/LaunchAgents/com.tanguc.ay-sync.plist";
+    for (const mine of [true, false]) {
+      const sb = box();
+      ok(sb, args(sb));
+      put(sb, plist, mine ? "<!-- written by ay sync, background on -->" : "<plist/>");
+      sb.clearCalls();
+      ok(sb, ["uninstall", "--yes"]);
+      expect(sb.exists(plist)).toBe(!mine);
+      expect(sb.callsOf("launchctl").some((l) => l.includes("bootout") && l.includes("com.tanguc.ay-sync"))).toBe(mine);
+    }
+  });
+
+  test("uninstall removes the commands ay sync made in other folders, and only those", () => {
+    const sb = box();
+    ok(sb, args(sb));
+    const ay = sb.h(".local/bin/ay");
+    for (const d of ["one", "two"]) {
+      mkdirSync(sb.h(d));
+      symlinkSync(ay, sb.h(`${d}/ay-gmail`));
+      symlinkSync("/usr/bin/true", sb.h(`${d}/ay-mine`));
+    }
+    put(sb, ".config/ay/sync-state.json", JSON.stringify({ gateways: { main: { links: ["one", "two"].map((d) => ({ dir: sb.h(d), name: "ay-gmail" })) } } }));
+    ok(sb, ["uninstall", "--yes"]);
+    const there = (f: string) => { try { lstatSync(sb.h(f)); return true; } catch { return false; } };
+    for (const d of ["one", "two"]) expect([there(`${d}/ay-gmail`), there(`${d}/ay-mine`)]).toEqual([false, true]);
+  });
+
   test("--purge keeps and names the data of an ay-bar that was there before", () => {
     const sb = box();
     mkdirSync(sb.h(".aybar"));
@@ -270,7 +300,7 @@ describe("uninstall", () => {
     leftovers(sb);
     sb.clearCalls();
     const r = ok(sb, ["uninstall", "--yes", "--purge"]);
-    for (const f of MINE.slice(0, 2)) {
+    for (const f of MINE.slice(SYNC.length, SYNC.length + 2)) {
       expect(sb.exists(f)).toBe(true);
       expect(r.out).toContain(sb.h(f));
     }

@@ -30,41 +30,41 @@ telemetry.url=https://ay-telemetry.driftops.cloud/v1/install
 
 # ay-gateway
 gateway.release=github
-gateway.version=0.13.0
-gateway.max_version=0.13
+gateway.version=0.14.0
+gateway.max_version=0.14
 gateway.repo=https://github.com/tanguc/ay-gateway
 gateway.src_name=ay-gateway
 gateway.release_base=https://github.com/tanguc/ay-gateway/releases/download
 gateway.asset=ay-gateway_{version}_darwin_{arch}.tar.gz
-gateway.sha256.aarch64=c2b58917c05f7f3dcbdf49a32c6d3b12215b6c19701a20efdfb714b4d87af88c
-gateway.sha256.amd64=ae43007c3c5a7246404a4e88fb26d39440d8f73d1bad821eecd3129b93e920d2
+gateway.sha256.aarch64=d5ed087133856656ae3095d18f56965e5c9952e4aab4e6642600507aad8d6f54
+gateway.sha256.amd64=d541833a04bb990e69f9d7b865856216cd46df778ea093af9bac6e31dc904d8b
 gateway.min_macos=12.0
 gateway.port=8317
 
 # ay-bulkhead: gateway plugin account-scope; gateway= is the gateway it was built for
 bulkhead.release=github
-bulkhead.version=0.2.14
+bulkhead.version=0.2.15
 bulkhead.max_version=0.2
 bulkhead.repo=https://github.com/tanguc/ay-bulkhead
 bulkhead.src_name=ay-bulkhead
 bulkhead.release_base=https://github.com/tanguc/ay-bulkhead/releases/download
 bulkhead.asset=ay-bulkhead_{version}_darwin_{arch}.tar.gz
-bulkhead.sha256.aarch64=397695daee8445160f2114315b5f3648923e336748ddb581d37540ce46e52e9d
-bulkhead.sha256.amd64=6dfc3c2707273817ba60761fc79a05323756d49dc0c95b7e1ed0e7ee91721cf0
-bulkhead.gateway=0.13.0
+bulkhead.sha256.aarch64=8ad96bf35f2a590cf0f40f36a6e7f0d64cfeb192b9861ba5ea364eaf05e0afa3
+bulkhead.sha256.amd64=34c6ea1564c9702e957c5ec489f4cd3a430905a9f69a0db43045a11452e18b9a
+bulkhead.gateway=0.14.0
 bulkhead.min_macos=12.0
 
 # ay-logbook: gateway plugin archive plus writer, sender and usage tools
 logbook.release=github
-logbook.version=0.1.16
+logbook.version=0.1.17
 logbook.max_version=0.1
 logbook.repo=https://github.com/tanguc/ay-logbook
 logbook.src_name=ay-logbook
 logbook.release_base=https://github.com/tanguc/ay-logbook/releases/download
 logbook.asset=ay-logbook_{version}_darwin_{arch}.tar.gz
-logbook.sha256.aarch64=c50f4f176821101a90c53ff465ff3769223408182d527fd80adc662fcabe9c88
-logbook.sha256.amd64=00726099425894c6871303e29b0b8f155ac283f651c0040430eb8e67818481a3
-logbook.gateway=0.13.0
+logbook.sha256.aarch64=0434f424df2d9a4ec679a1db87c881a56ad05c8942d6713a058f988c0bd7355a
+logbook.sha256.amd64=3d28798f8b0f3cff7dfe6c51f5a7077496cc85de1c3a8c77fa372c64995ab763
+logbook.gateway=0.14.0
 logbook.min_macos=12.0
 
 # ay-bar menu bar app, one universal zip. aybar is its old name, kept in these keys.
@@ -88,14 +88,14 @@ aybar.min_gateway_since=0.7.0
 
 # ay CLI
 ay.release=github
-ay.version=0.21.1
-ay.max_version=0.21
+ay.version=0.22.0
+ay.max_version=0.22
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
-ay.sha256.aarch64=0d08b2f6ee6fca0ea3dc7a85fdd6b47d865f2d0465c63dd82e8cd0ba4007f802
-ay.sha256.amd64=3db5276bae541a5e068b8efa41767b33caa5aea802f36f7b3c7ccab7fb252385
+ay.sha256.aarch64=e9f9538a0e7dc596308723f14da1919ca294093411d9b203857cd0d61abffe1c
+ay.sha256.amd64=1e5c078613ae7de52d1642e114edec59092e63871a8fba3c424f1c2d2a1e2ad8
 ay.min_macos=12.0
 # set by hand when an ay needs a newer gateway: the oldest one it works with
 ay.min_gateway=
@@ -4613,6 +4613,34 @@ remove_ay_mcp() {
 	ay_limited "${AY_SHIPYARD_MCP_LIMIT:-60}" "$1" mcp uninstall || log_line "ay mcp uninstall failed; its entry in Claude Code or Codex may stay"
 }
 
+# the commands ay sync made in a folder other than BIN_DIR (links_dir in the config)
+ay_synced_links() {
+	local dir f
+	[ -f "$AY_CONFIG_DIR/sync-state.json" ] || return 0
+	{ grep -oE '"dir": *"/[^"\\]*"' "$AY_CONFIG_DIR/sync-state.json" || true; } | sed 's/^"dir": *"//; s/"$//' | sort -u | while IFS= read -r dir; do
+		[ "$dir" != "$BIN_DIR" ] || continue
+		for f in "$dir"/ay-*; do
+			[ -L "$f" ] && [ "$(readlink "$f")" = "$BIN_DIR/ay" ] && printf '%s\n' "$f"
+		done
+	done
+	return 0
+}
+
+# the background check of ay sync --background on. without ay it would fail every 2 minutes
+remove_ay_sync() {
+	local label=com.tanguc.ay-sync path
+	path="$HOME/Library/LaunchAgents/$label.plist"
+	[ -f "$path" ] && [ ! -L "$path" ] && grep -q 'written by ay sync, background on' "$path" || return 0
+	if [ "$DRY_RUN" = 1 ]; then
+		dry "launchctl bootout gui/$UID_NUM/$label"
+		dry "remove $path"
+		return 0
+	fi
+	launchctl bootout "gui/$UID_NUM/$label" </dev/null >/dev/null 2>&1 || true
+	rm -f "$path"
+	log_line "removed $path"
+}
+
 remove_ay_links() {
 	local entry f
 	entry=$(inv_get "$BIN_DIR/ay") || return 0
@@ -4622,6 +4650,7 @@ remove_ay_links() {
 		return 0
 	fi
 	remove_ay_mcp "$BIN_DIR/ay"
+	remove_ay_sync
 	while IFS= read -r f; do
 		[ -n "$f" ] || continue
 		inv_get "$f" >/dev/null && continue
@@ -4637,6 +4666,7 @@ remove_ay_links() {
 		fi
 	done <<LINKS
 $(ay_links)
+$(ay_synced_links)
 LINKS
 }
 
@@ -6932,6 +6962,10 @@ EOF2
 			"$HOME/Library/Caches/ay/install.sh" "$HOME/Library/Caches/ay/newest.json" "$AY_CONFIG_DIR/report-state.json" \
 			"$HOME/Library/Caches/ay/install-auto.sh" "$HOME/Library/Caches/ay/update.stamp" "$HOME/Library/Caches/ay/update.lock" \
 			"$AY_CONFIG_DIR/update-state.json" "$AY_CONFIG_DIR/update-said.json"
+		# the keys a gateway gave this computer, its token for them, and what ay noted about it
+		rm -f "$AY_CONFIG_DIR/synced.yaml" "$AY_CONFIG_DIR"/*.device-token "$AY_CONFIG_DIR"/*.synced-keys \
+			"$AY_CONFIG_DIR/sync-state.json" "$AY_CONFIG_DIR/sync-said.json" "$AY_CONFIG_DIR/sync.lock" "$AY_CONFIG_DIR"/.ay-sync-*.tmp \
+			"$HOME/Library/Caches/ay/sync.stamp" "$HOME/Library/Caches/ay/sync.slow"
 		rmdir "$HOME/Library/Caches/ay" 2>/dev/null || true
 		if [ -d "$HOME/Library/Caches/ay" ]; then keep_note "$HOME/Library/Caches/ay (holds files that are not from ay)"; fi
 	fi
