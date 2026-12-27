@@ -30,41 +30,41 @@ telemetry.url=https://ay-telemetry.driftops.cloud/v1/install
 
 # ay-gateway
 gateway.release=github
-gateway.version=0.15.0
-gateway.max_version=0.15
+gateway.version=0.17.0
+gateway.max_version=0.17
 gateway.repo=https://github.com/tanguc/ay-gateway
 gateway.src_name=ay-gateway
 gateway.release_base=https://github.com/tanguc/ay-gateway/releases/download
 gateway.asset=ay-gateway_{version}_darwin_{arch}.tar.gz
-gateway.sha256.aarch64=5647eb601e1c6632d7727f0d9ad776eb3f68f0def28e3a12882e8d6e0486e28a
-gateway.sha256.amd64=057830384abedcfd294f57e303826604dfa7a668feaa443f2a5a5be657ddc339
+gateway.sha256.aarch64=74d341b786c113586a222a62a900dfff6ce32e362516e070697de5475fcd9ca9
+gateway.sha256.amd64=d86a288702ecb189e4292c38bf6ae81adaf1eeddf39db0935c147f7acc9aee29
 gateway.min_macos=12.0
 gateway.port=8317
 
 # ay-bulkhead: gateway plugin account-scope; gateway= is the gateway it was built for
 bulkhead.release=github
-bulkhead.version=0.2.16
+bulkhead.version=0.2.18
 bulkhead.max_version=0.2
 bulkhead.repo=https://github.com/tanguc/ay-bulkhead
 bulkhead.src_name=ay-bulkhead
 bulkhead.release_base=https://github.com/tanguc/ay-bulkhead/releases/download
 bulkhead.asset=ay-bulkhead_{version}_darwin_{arch}.tar.gz
-bulkhead.sha256.aarch64=7403eab840a747872048f78a4aaef7ed228e52e516fb6fd6c60bf2ee918e9737
-bulkhead.sha256.amd64=0549bb0a23b2548fb3faab77b26ce04263369789177acba079d9f7c5b4afb11a
-bulkhead.gateway=0.15.0
+bulkhead.sha256.aarch64=5eaec76e6857330c0cfe5dc08ad9bbbc913e9f0f763466f1665dbc5908b3a23b
+bulkhead.sha256.amd64=e0c7b3409d1f471fcc40b48975d3e56c096df3482658f0fe15f5955bdf641599
+bulkhead.gateway=0.17.0
 bulkhead.min_macos=12.0
 
 # ay-logbook: gateway plugin archive plus writer, sender and usage tools
 logbook.release=github
-logbook.version=0.1.18
+logbook.version=0.1.20
 logbook.max_version=0.1
 logbook.repo=https://github.com/tanguc/ay-logbook
 logbook.src_name=ay-logbook
 logbook.release_base=https://github.com/tanguc/ay-logbook/releases/download
 logbook.asset=ay-logbook_{version}_darwin_{arch}.tar.gz
-logbook.sha256.aarch64=e90f17200da209f5b243df9bbc37eae5c0df5f1de482fdbb03e60a20ee4e7f7f
-logbook.sha256.amd64=0ea9e935ce8f96989728915023b5da3f3be3d4a14d9cb07e5ff626c557988b68
-logbook.gateway=0.15.0
+logbook.sha256.aarch64=5e3342555b7216ef61289e1d0d01f2ca0002ab7371c7a3421e2380a53480d4b2
+logbook.sha256.amd64=3b3938807fbb5a563c300e77c341615a03500c339a19b743faa84da00744983a
+logbook.gateway=0.17.0
 logbook.min_macos=12.0
 
 # ay-bar menu bar app, one universal zip. aybar is its old name, kept in these keys.
@@ -88,14 +88,14 @@ aybar.min_gateway_since=0.7.0
 
 # ay CLI
 ay.release=github
-ay.version=0.22.0
-ay.max_version=0.22
+ay.version=0.24.0
+ay.max_version=0.24
 ay.repo=https://github.com/tanguc/ay
 ay.src_name=ay
 ay.release_base=https://github.com/tanguc/ay/releases/download
 ay.asset=ay_{version}_darwin_{arch}.tar.gz
-ay.sha256.aarch64=e9f9538a0e7dc596308723f14da1919ca294093411d9b203857cd0d61abffe1c
-ay.sha256.amd64=1e5c078613ae7de52d1642e114edec59092e63871a8fba3c424f1c2d2a1e2ad8
+ay.sha256.aarch64=d14dc5b43d5f21226a58e392097623fcd46d863536109b52888a2a387a8fe2e6
+ay.sha256.amd64=2e83c43f729f27f6d50540a115762268f405a403ca7b52e24fdef6a2ccd478ef
 ay.min_macos=12.0
 # set by hand when an ay needs a newer gateway: the oldest one it works with
 ay.min_gateway=
