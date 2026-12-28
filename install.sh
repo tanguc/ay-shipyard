@@ -6966,6 +6966,8 @@ EOF2
 		rm -f "$AY_CONFIG_DIR/synced.yaml" "$AY_CONFIG_DIR"/*.device-token "$AY_CONFIG_DIR"/*.synced-keys \
 			"$AY_CONFIG_DIR/sync-state.json" "$AY_CONFIG_DIR/sync-said.json" "$AY_CONFIG_DIR/sync.lock" "$AY_CONFIG_DIR"/.ay-sync-*.tmp \
 			"$HOME/Library/Caches/ay/sync.stamp" "$HOME/Library/Caches/ay/sync.slow"
+		# the model families ay found, and when it last looked for new ones
+		rm -f "$AY_CONFIG_DIR/families.yaml" "$HOME/Library/Caches/ay/families.stamp"
 		rmdir "$HOME/Library/Caches/ay" 2>/dev/null || true
 		if [ -d "$HOME/Library/Caches/ay" ]; then keep_note "$HOME/Library/Caches/ay (holds files that are not from ay)"; fi
 	fi

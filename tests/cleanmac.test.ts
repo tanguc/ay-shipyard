@@ -245,7 +245,7 @@ describe("uninstall", () => {
     for (const f of SYNC) put(sb, f, "x");
     put(sb, ".aybar/settings.json", "{}");
   }
-  const SYNC = [".config/ay/synced.yaml", ".config/ay/main.device-token", ".config/ay/main.synced-keys", ".config/ay/sync-state.json", ".config/ay/sync.lock", "Library/Caches/ay/sync.stamp"];
+  const SYNC = [".config/ay/synced.yaml", ".config/ay/main.device-token", ".config/ay/main.synced-keys", ".config/ay/sync-state.json", ".config/ay/sync.lock", "Library/Caches/ay/sync.stamp", ".config/ay/families.yaml", "Library/Caches/ay/families.stamp"];
   const MINE = [...SYNC, "Library/Application Support/AyBar", "Library/Preferences/com.tanguc.aybar.plist", "Library/Caches/ay", ".config/ay/report-state.json"];
 
   test("--purge takes what our programs left, after a plain uninstall too", () => {
