@@ -48,7 +48,6 @@ ol,ul{list-style:none}
 .s19{display:block;font-weight:400;font-size:0.75em;color:#c7b8b1}
 .s1a{display:flex;flex-direction:column;gap:8px;padding-top:26px;border-top:2px solid #4d3e37;color:#c7b8b1;font-size:16px}
 .s1b{color:#f7efeb}
-.s1c{font:400 0.94em 'JetBrains Mono', Menlo, monospace;color:#f7efeb;white-space:nowrap}
 .s2d{flex:none}
 .s2h{background:#15100e;padding:96px max(4vw, 16px)}
 .s2i{max-width:1180px;margin:0 auto;display:grid;grid-template-columns:repeat(auto-fit, minmax(min(100%, 420px), 1fr));gap:40px 64px;align-items:center}
