@@ -232,6 +232,8 @@ ol,ul{list-style:none}
 .cp{flex:none;min-height:50px;min-width:108px;padding:12px 24px;border:0;border-radius:10px;background:#ff6a45;color:#17120f;font:700 18px/1.2 Archivo,Arial,sans-serif;cursor:pointer}
 .cp:hover{background:#ff8262}
 .cp:focus-visible{outline:3px solid #ffc2b0;outline-offset:3px}
+.brew{display:block;margin-top:10px}
+.brew code{font:600 .92em/1.4 'JetBrains Mono',Menlo,monospace;color:#ff8a6b;white-space:nowrap}
 .ends{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
 .ends .acc{flex-direction:column;gap:8px;text-align:center}
 .ends .disc{width:60px;height:60px}
