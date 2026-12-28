@@ -91,7 +91,7 @@ function limit() {
       const done = (t, c) => { wk.remove(); log.append(p(t, c)); };
       if (i < 2) { await s.send(W.work); await s.sleep(250); done(T[i][1], 'a'); left('work', T[i][2]); await s.sleep(650); continue; }
       await s.send(W.work, 360, true); A.work.classList.add('warn');
-      if (!two) { by(''); done("You've hit your 5-hour limit · resets 11:50am", 'bad'); s.say('Work is at its limit, so this command <b>stops</b>. It never takes another account.'); }
+      if (!two) { by(''); done("You've hit your 5-hour limit · resets in 2h 17m", 'bad'); s.say('Work is at its limit, so this command <b>stops</b>. It never takes another account.'); }
       else { s.say('Work is at its limit. The same message goes to <b>Personal</b>.'); await s.sleep(700); by('personal'); await s.send(W.personal); await s.sleep(300); done(T[i][1], 'a'); left('personal', 84); s.flash(A.personal); await s.sleep(900); s.say('<b>Personal</b> answered, and the chat goes on. Client is not on the list, so it is never used.'); }
     }
     await s.sleep(4200);
