@@ -173,6 +173,8 @@ function say() {
     await s.sleep(2600);
   } });
 }
+// 2: copy one of the two lines
+document.querySelectorAll('.cp2').forEach(b => b.addEventListener('click', async () => { const line = b.parentElement.querySelector('.ln'); try { await navigator.clipboard.writeText(b.dataset.c); b.textContent = 'Copied'; } catch { getSelection().selectAllChildren(line); b.textContent = 'Press Cmd C'; } setTimeout(() => { b.textContent = 'Copy'; }, 2000); }));
 // 8: the line to copy, plugged into the providers
 function end() {
   const s = new Scene('#end'), from = s.$('.endt'), b = s.$('.cp'); s.all('.disc').forEach(d => s.wire(from, d, 'on'));

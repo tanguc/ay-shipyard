@@ -16,7 +16,7 @@ On a Mac with Apple silicon or Intel, in a terminal:
 curl -fsSL https://ay.sergentanguc.com/download | bash
 ```
 
-With Homebrew it's `brew install tanguc/tap/ay`, and the first `ay` runs this installer. Its options go on that first `ay`, for example `ay --no-telemetry`.
+With Homebrew it's `brew install tanguc/tap/ay`, then `ay login`, which runs this installer and signs you in. To give the installer options, start it with plain `ay` instead, for example `ay --dry-run`.
 
 The link above redirects to the latest release on GitHub, and it records the IP address of each download and the location derived from it (country, region, city, network), kept indefinitely. It does this before the installer runs, so `--no-telemetry` does not cover it. The GitHub URL does not go through it:
 
