@@ -3,7 +3,7 @@
 # making the dirs in STUB_SUDO_WRITABLE writable for the duration
 . "$(dirname "$0")/_lib.sh"
 stub_log "$*"
-[ "${1:-}" = -v ] && exit 0
+[ "${1:-}" = -v ] && exit "${STUB_SUDO_REFUSE:-0}"
 [ "${STUB_SUDO_RUN:-0}" = 1 ] || exit 0
 IFS=: read -r -a dirs <<<"${STUB_SUDO_WRITABLE:-}"
 for d in "${dirs[@]}"; do [ -n "$d" ] && chmod u+w "$d"; done

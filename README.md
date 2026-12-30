@@ -72,7 +72,7 @@ curl -fsSL https://ay.sergentanguc.com/download | bash -s -- --components gatewa
 
 The names are `gateway`, `bulkhead`, `logbook`, `ay-bar` and `ay`. Your settings end up in `~/.config/ay/config.yaml` and `~/.config/ay-gateway/config.yaml`, your sign-ins in `~/.ay-gateway`. [docs/components.md](docs/components.md) lists every file.
 
-The installer never uses `sudo` unless you pass `--use-sudo`. If you can't write to `/Applications`, ay-bar goes to `~/Applications`. It needs no Homebrew, no password manager and no developer tools.
+The installer uses `sudo` only with `--use-sudo`, or after you said yes to updating an ay-bar in an `/Applications` you can't write to. If you can't write to `/Applications`, ay-bar goes to `~/Applications`. It needs no Homebrew, no password manager and no developer tools.
 
 ## Permissions
 

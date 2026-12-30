@@ -2220,7 +2220,7 @@ plan_ay() {
 }
 
 # where ay-bar goes: next to where an earlier run put it, else /Applications when it
-# is writable or --use-sudo was given, else ~/Applications. It never asks for sudo.
+# is writable or --use-sudo was given, else ~/Applications.
 # One that is there and cannot be replaced stays (AYBAR_STUCK)
 aybar_dest() {
 	local d old dest=""
@@ -2280,6 +2280,20 @@ aybar_too_new() {
 	[ -n "$min" ] && [ -n "$gw" ] && ! version_ge "$gw" "$min"
 }
 
+# asks to update the ay-bar in /Applications with sudo. It is the last component
+# planned, so a yes allows sudo for nothing planned before it. Without a terminal,
+# without a yes or without an administrator, ay-bar stays and the rest goes on
+aybar_with_sudo() {
+	[ "$YES" = 0 ] && [ "$DRY_RUN" = 0 ] || return 0
+	ask_tty "ay-bar is in $APPS_DIR, where you cannot write. Update it with your Mac password?" y || return 0
+	if ! sudo -v; then
+		notice "sudo was refused"
+		return 0
+	fi
+	SUDO_READY=1 USE_SUDO=1 AYBAR_STUCK=0
+	aybar_dest
+}
+
 plan_aybar() {
 	local src
 	check_macos aybar || return 0
@@ -2305,10 +2319,11 @@ plan_aybar() {
 		aybar_dest
 		plan_release aybar "$AYBAR_DEST" || return 0
 	fi
+	if [ "$AYBAR_STUCK" = 1 ] && [ "$FETCH_aybar" = 1 ]; then aybar_with_sudo; fi
 	if [ "$AYBAR_STUCK" = 1 ]; then
 		# a Mac where you are not an administrator: everything else still updates
 		if [ "$FETCH_aybar" = 1 ]; then
-			notice "ay-bar in $APPS_DIR stays as it is: you cannot write there"
+			notice "ay-bar in $APPS_DIR stays as it is: you cannot write there; run this again with --use-sudo to update it with your Mac password"
 			SKIP_COMPONENTS="${SKIP_COMPONENTS:+$SKIP_COMPONENTS,}aybar"
 		fi
 		return 0

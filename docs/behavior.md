@@ -4,9 +4,10 @@ What the installer does to your Mac, step by step. Read it before running it on 
 
 ## sudo
 
-A per-user install never calls sudo. The installer refuses to run as root (files in your home would end up owned by root) unless `--allow-root`. When a target outside your home isn't writable, like `/Applications` for a standard user or `--prefix /usr/local`, it falls back or stops, and never asks for your password:
+A per-user install never calls sudo. The installer refuses to run as root (files in your home would end up owned by root) unless `--allow-root`. When a target outside your home isn't writable, like `/Applications` for a standard user or `--prefix /usr/local`, it falls back or stops:
 
 - ay-bar goes to `~/Applications` when `/Applications` isn't writable, and the run says so; open it with `open ~/Applications/ay-bar.app`. With `--use-sudo` it goes to `/Applications` with one `sudo` copy.
+- An ay-bar that is in `/Applications` already, where you can't write, needs your Mac password for its update. On a terminal the run asks first. If you say no, use `--yes` or are not an administrator, that ay-bar stays as it is and everything else is updated. This is the only time the installer asks for your password without `--use-sudo`.
 - A `--prefix` outside your home stops with an explanation before anything changes, unless `--use-sudo`.
 
 With sudo allowed it runs `sudo -v` once and then one `sudo` command per step, printing why. Nothing under HOME is ever done with sudo; a directory in your home you can't write is reported as a permission problem. Files installed with sudo are marked in the state manifest; uninstall asks on a terminal before removing them with sudo, and otherwise needs `--use-sudo`.

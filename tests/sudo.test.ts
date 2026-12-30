@@ -3,7 +3,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { diffSnapshots, makeSources, Releases, Sandbox, writeManifest } from "./helpers";
+import { diffSnapshots, makeSources, onTty, Releases, Sandbox, writeManifest } from "./helpers";
 
 // installs spawn a gateway and wait for its health check
 setDefaultTimeout(120_000);
@@ -79,12 +79,47 @@ describe("sudo", () => {
     const r = sb.run(args.map((a) => (a === "aybar" ? "gateway,bulkhead,aybar" : a)).concat("--port", String(sb.port)), env);
     if (r.code !== 0) console.error(r.all);
     expect(r.code).toBe(0);
-    expect(r.all).toContain("stays as it is: you cannot write there");
+    expect(r.all).toContain("stays as it is: you cannot write there; run this again with --use-sudo");
     expect(r.all).not.toContain("will not touch");
     expect(sb.callsOf("sudo")).toEqual([]);
     expect(readFileSync(plist, "utf8")).toBe(was);
     expect(sb.exists("Applications/ay-bar.app")).toBe(false);
     expect(sb.run(["status"]).out).toMatch(/components:.*bulkhead/);
+  });
+
+  test("on a terminal it asks before sudo updates that ay-bar, and goes on without it after a no", () => {
+    const sb = box();
+    sb.env.TERM = "xterm-256color";
+    chmodSync(sb.apps, 0o555);
+    const env = { STUB_SUDO_RUN: "1", STUB_SUDO_WRITABLE: sb.apps };
+    const args = aybar(sb);
+    expect(sb.run([...args, "--use-sudo"], env).code).toBe(0);
+    const ask = args.filter((a) => a !== "--yes").concat("--no-login");
+    const app = join(sb.apps, "ay-bar.app");
+    const question = "Update it with your Mac password? [Y/n]";
+
+    sb.clearCalls();
+    const no = onTty(sb, ask, [[question, "n\r"]], env);
+    if (no.code !== 0) console.error(no.out);
+    expect(no.code).toBe(0);
+    expect(no.out).toContain("stays as it is");
+    expect(sb.callsOf("sudo")).toEqual([]);
+
+    const refused = onTty(sb, ask, [[question, "y\r"]], { ...env, STUB_SUDO_REFUSE: "1" });
+    expect(refused.code).toBe(0);
+    expect(refused.out).toContain("sudo was refused");
+    expect(sb.callsOf("sudo")).toEqual(["sudo\t-v"]);
+
+    sb.clearCalls();
+    const yes = onTty(sb, ask, [[question, "\r"]], { ...env, STUB_BUILD_TAG: "2" });
+    if (yes.code !== 0) console.error(yes.out);
+    expect(yes.code).toBe(0);
+    const calls = sb.callsOf("sudo");
+    expect(calls.length).toBe(2);
+    expect(calls[0]).toBe("sudo\t-v");
+    expect(calls[1]).toContain(app);
+    expect(yes.out).not.toContain("stays as it is");
+    expect(sb.exists("Applications/ay-bar.app")).toBe(false);
   });
 
   test("uninstall of a sudo-installed app needs --use-sudo, and then uses sudo for that one removal", () => {
