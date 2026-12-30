@@ -14,7 +14,13 @@ ol,ul{list-style:none}
 .s1{background:#3b160c;padding:0 max(4vw, 16px) 64px}
 .s2{max-width:1180px;margin:0 auto}
 .s3{display:flex;align-items:center;gap:10px;padding:18px 0 0}
-.s4{margin-left:auto;font-weight:600;padding:10px 0}
+.s4{font-weight:600;padding:10px 0}
+.docs{margin-left:auto;margin-right:12px;display:inline-flex;align-items:center;min-height:44px;box-sizing:border-box;padding:8px 18px;border:2px solid #ff6a45;border-radius:10px;font-weight:700;text-decoration:none}
+.docs:hover{background:#ff6a45;color:#17120f}
+.go{display:flex;flex-wrap:wrap;gap:14px;margin-top:36px}
+.go .s8{margin-top:0}
+.s8.quiet{background:none;color:#f7efeb;box-shadow:inset 0 0 0 2px #7d675d}
+.s8.quiet:hover{box-shadow:inset 0 0 0 2px #ff6a45;color:#ff8a6b}
 .s5{display:grid;grid-template-columns:repeat(auto-fit, minmax(min(100%, 440px), 1fr));gap:48px 56px;align-items:center;padding:40px 0 0}
 .s6{min-width:0}
 .s7{font-size:clamp(50px, 6.6vw, 90px);line-height:0.96;font-weight:800;letter-spacing:-0.035em;text-wrap:balance}
