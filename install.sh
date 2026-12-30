@@ -30,41 +30,41 @@ telemetry.url=https://ay-telemetry.driftops.cloud/v1/install
 
 # ay-gateway
 gateway.release=github
-gateway.version=0.21.0
-gateway.max_version=0.21
+gateway.version=0.22.0
+gateway.max_version=0.22
 gateway.repo=https://github.com/tanguc/ay-gateway
 gateway.src_name=ay-gateway
 gateway.release_base=https://github.com/tanguc/ay-gateway/releases/download
 gateway.asset=ay-gateway_{version}_darwin_{arch}.tar.gz
-gateway.sha256.aarch64=b52941fc223e0499c870132d2a4e147f7f439b69c618bab045b6a9102b408c8f
-gateway.sha256.amd64=4e3d43e6e1ba034da679e278f5eafb1ec2066cd9623bc1abf07ff56194bd5a05
+gateway.sha256.aarch64=5d698946d74328eb10052d6ebf9e564b034d5593d8871ad249d552f582fae4b3
+gateway.sha256.amd64=e17021999f9a5d6be6f265afddc7c706b0629013431deaf85a6316859db9f3d0
 gateway.min_macos=12.0
 gateway.port=8317
 
 # ay-bulkhead: gateway plugin account-scope; gateway= is the gateway it was built for
 bulkhead.release=github
-bulkhead.version=0.2.22
+bulkhead.version=0.2.23
 bulkhead.max_version=0.2
 bulkhead.repo=https://github.com/tanguc/ay-bulkhead
 bulkhead.src_name=ay-bulkhead
 bulkhead.release_base=https://github.com/tanguc/ay-bulkhead/releases/download
 bulkhead.asset=ay-bulkhead_{version}_darwin_{arch}.tar.gz
-bulkhead.sha256.aarch64=6fecc53ba4bac9a0eb65a76dfff3dc5e5d7ef6e1a9b8eb8a912a6f6f8539f2b1
-bulkhead.sha256.amd64=1d8e26c49fe28c73559f06bbf8b19103c6a0900e4f69b50ccfedb1e5e96cc6de
-bulkhead.gateway=0.21.0
+bulkhead.sha256.aarch64=0202ee14577855afe7db64e54a6d9e60847e67a5ad14f1e82e67e1b593723e0a
+bulkhead.sha256.amd64=de308835232e6465e50eaa3fb55103f16d7dcfb3e0ac8b0b3aa590809c79fef4
+bulkhead.gateway=0.22.0
 bulkhead.min_macos=12.0
 
 # ay-logbook: gateway plugin archive plus writer, sender and usage tools
 logbook.release=github
-logbook.version=0.1.25
+logbook.version=0.1.26
 logbook.max_version=0.1
 logbook.repo=https://github.com/tanguc/ay-logbook
 logbook.src_name=ay-logbook
 logbook.release_base=https://github.com/tanguc/ay-logbook/releases/download
 logbook.asset=ay-logbook_{version}_darwin_{arch}.tar.gz
-logbook.sha256.aarch64=17f8e1155009b88bf49cf35b52e05a9d7d1a772c0fb17a64c3768e057ca5f36f
-logbook.sha256.amd64=ecbe79e9b86cd42d0c26e3a9869d58af703de6f621a42a826d2946cf8fb00e91
-logbook.gateway=0.21.0
+logbook.sha256.aarch64=37c2acbf7de599f7a2cf0ec3e79b3c91ae3e4f92f8aeaca4313ed83cba4d84b1
+logbook.sha256.amd64=b523be8c17052ff9ba6e04a1cfedc691c29fbe7b2bb9a042189a60c178d3364f
+logbook.gateway=0.22.0
 logbook.min_macos=12.0
 
 # ay-bar menu bar app, one universal zip. aybar is its old name, kept in these keys.
